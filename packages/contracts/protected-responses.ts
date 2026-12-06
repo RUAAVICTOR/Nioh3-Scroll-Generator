@@ -57,7 +57,9 @@ export type ProtectedResponse =
         | EquipmentAddition
         | RuntimeCompatibility
         | PrestigeSnapshot
+        | TitleProgressSnapshot
         | PrestigeEdit
+        | TitleProgressEdit
         | PlayerResources
         | PlayerEdit;
     }
@@ -138,7 +140,9 @@ export interface ProtectedJob {
     | "runtime.prestige_edit"
     | "runtime.prestige_recover"
     | "runtime.player_edit"
-    | "runtime.player_recover";
+    | "runtime.player_recover"
+    | "runtime.title_progress_edit"
+    | "runtime.title_progress_recover";
   state: "running" | "cancel_requested" | "completed" | "failed";
   sequence: number;
   cancellable: boolean;
@@ -275,7 +279,9 @@ export interface ProtectedJob {
         };
       }
     | PrestigeSnapshot
+    | TitleProgressSnapshot
     | PrestigeEdit
+    | TitleProgressEdit
     | PlayerResources
     | PlayerEdit;
   error: {
@@ -1315,6 +1321,30 @@ export interface PrestigeSnapshot {
     ];
   };
 }
+export interface TitleProgressSnapshot {
+  title_progress: {
+    process_id: number;
+    process_birth: string;
+    snapshot_id: string;
+    ranks: {
+      level: number;
+      fame: number;
+      points: number;
+    }[];
+    titles: {
+      id: number;
+      category_id: number;
+      name: string;
+      condition: string;
+      group: string;
+      count: string;
+      threshold: number;
+      fame: number;
+      editable: boolean;
+      acquired: boolean;
+    }[];
+  };
+}
 export interface PrestigeEdit {
   prestige_edit: {
     operation_id: string | null;
@@ -1324,6 +1354,17 @@ export interface PrestigeEdit {
     after: number | null;
     process_id: number | null;
     process_birth: string | null;
+    error: string | null;
+  };
+}
+export interface TitleProgressEdit {
+  title_progress_edit: {
+    operation_id: string | null;
+    state: "verified" | "rejected" | "uncertain" | "not_applied" | "expired";
+    title_id: number | null;
+    before: string | null;
+    after: string | null;
+    acquired: boolean | null;
     error: string | null;
   };
 }

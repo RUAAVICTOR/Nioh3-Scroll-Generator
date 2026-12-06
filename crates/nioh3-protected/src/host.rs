@@ -495,6 +495,8 @@ fn dispatch(
                     | "runtime.character_snapshot"
                     | "runtime.prestige_snapshot"
                     | "runtime.prestige_status"
+                    | "runtime.title_progress_snapshot"
+                    | "runtime.title_progress_status"
                     | "runtime.player_resources"
                     | "runtime.player_status"
                     | "runtime.menu_selection"

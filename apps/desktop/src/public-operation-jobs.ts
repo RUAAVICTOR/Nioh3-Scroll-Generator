@@ -6,6 +6,7 @@ const publicKinds = new Set<ProtectedJob['kind']>([
   'save.recycle_backups', 'save.discover', 'save.register', 'save.inventory', 'save.prepare_edit', 'save.prepare_delete',
   'save.character', 'save.prepare_character_edit', 'runtime.character_edit',
   'runtime.prestige_edit', 'runtime.prestige_recover',
+  'runtime.title_progress_edit', 'runtime.title_progress_recover',
   'runtime.player_edit', 'runtime.player_recover',
   'save.prepare_install_many','runtime.live_batch_prepare','runtime.live_batch_execute','runtime.live_batch_status','runtime.live_batch_cancel',
   'save.prepare_install', 'save.backups', 'save.prepare_restore', 'save.prepare_resign', 'save.discard', 'save.commit',

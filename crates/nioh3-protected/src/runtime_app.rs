@@ -106,6 +106,8 @@ pub struct RuntimeApplication {
     equipment_add: Option<nioh3_runtime::mutation::equipment_add::EquipmentAddition>,
     #[cfg(windows)]
     equipment_add_process: Option<(u32, u64)>,
+    #[cfg(windows)]
+    title_executor: Option<(u32, u64, nioh3_runtime::mutation::native_executor::NativeDebugTransport)>,
     /// The product tables the offline preview composition reads, loaded once.
     #[cfg(windows)]
     preview: Option<Box<nioh3_data::PreviewResources>>,
@@ -414,6 +416,8 @@ impl RuntimeApplication {
             equipment_add: None,
             #[cfg(windows)]
             equipment_add_process: None,
+            #[cfg(windows)]
+            title_executor: None,
             #[cfg(windows)]
             preview: None,
             #[cfg(windows)]
@@ -1167,6 +1171,61 @@ mod imp {
             )
         }
 
+        fn title_progress_read(&self) -> Result<nioh3_runtime::title_progress::Snapshot, HostError> {
+            let identity = crate::compatibility::running_identity()?;
+            if !identity.reference() {
+                return Err(HostError::coded("TITLE_PROGRESS_UNSUPPORTED", "Title progress requires the exact PC 2.02 executable"));
+            }
+            let process = Self::open_identity_reader(&identity)?;
+            let memory = nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
+            nioh3_runtime::title_progress::snapshot(&memory).map_err(HostError::from_runtime)
+        }
+
+        fn title_progress_edit(&mut self, params: &Value) -> Result<Value, HostError> {
+            use nioh3_runtime::mutation::native_abi::PC_V202_EQUIPMENT_ADD;
+            use nioh3_runtime::mutation::native_executor::{DispatchMode, LiveAddTransport, ReceiptStore};
+            if let Some(record) = crate::title_progress::replay(&self.state_root, params)? {
+                return Ok(record);
+            }
+            let approved = self.admit_runtime_feature("live_prestige")?;
+            if !self.safe_to_shutdown()? {
+                return Err(HostError::rejected("Finish the active runtime operation before changing title progress"));
+            }
+            let before = self.title_progress_read()?;
+            if before.pid != approved.pid || before.birth != approved.creation_filetime {
+                return Err(HostError::rejected("The reviewed process changed"));
+            }
+            let directory = super::native_executor_directory(&self.state_root);
+            let store = ReceiptStore::new(&directory).map_err(HostError::from_runtime)?;
+            let mut executor = NativeDebugTransport::new(before.pid, PC_V202_EQUIPMENT_ADD, nioh3_runtime::GAME_MODULE_NAME, &directory)
+                .map_err(HostError::from_runtime)?.with_expected_creation(before.birth);
+            let result = crate::title_progress::execute(&self.state_root, params, &before,
+                |request| executor.dispatch(DispatchMode::TitleProgress, request),
+                |id| {
+                    if !store.exists(id) { return Ok(None); }
+                    store.read(id).map(Some).map_err(HostError::from_runtime)
+                }
+            );
+            if !executor.safe_to_shutdown() {
+                self.title_executor = Some((before.pid, before.birth, executor));
+            }
+            result
+        }
+
+        fn title_progress_recover(&self, params: &Value) -> Result<Value, HostError> {
+            use nioh3_runtime::mutation::native_executor::ReceiptStore;
+            let store = ReceiptStore::new(&super::native_executor_directory(&self.state_root))
+                .map_err(HostError::from_runtime)?;
+            crate::title_progress::recover(&self.state_root, params,
+                |id| {
+                    if !store.exists(id) { return Ok(None); }
+                    store.read(id).map(Some).map_err(HostError::from_runtime)
+                },
+                |pid, birth| nioh3_runtime::process_creation_filetime(pid)
+                    .map(|actual| actual == Some(birth)).map_err(HostError::from_runtime),
+                || self.title_progress_read())
+        }
+
         fn player_resources_read(&self) -> Result<nioh3_runtime::player_resources::Snapshot, HostError> {
             let identity=crate::compatibility::running_identity()?;
             if !identity.reference(){return Err(HostError::coded("PLAYER_RESOURCE_UNSUPPORTED","Player resources require the exact supported PC v2.02 executable"));}
@@ -1653,6 +1712,16 @@ mod imp {
                 None => self.host.status(),
             };
             let mut value = status.to_json();
+            if self.title_executor.as_ref().is_some_and(|(pid, birth, _)| {
+                nioh3_runtime::process_creation_filetime(*pid).is_ok_and(|actual| actual != Some(*birth))
+            }) {
+                self.title_executor = None;
+            }
+            if self.title_executor.is_some() {
+                value["safe_to_shutdown"] = Value::Bool(false);
+                value["pending_remote_calls"] = json!(value["pending_remote_calls"].as_u64().unwrap_or(0) + 1);
+                value["error"] = json!("Title progress dispatch still owns the game process");
+            }
             if let Some(application) = self.equipment_add.as_mut() {
                 if !application.safe_to_shutdown() {
                     value["safe_to_shutdown"] = Value::Bool(false);
@@ -2615,6 +2684,12 @@ mod imp {
             if method == "runtime.prestige_status" {
                 return crate::prestige::status(&self.state_root, params);
             }
+            if method == "runtime.title_progress_snapshot" {
+                return self.title_progress_read().map(|snapshot| snapshot.json());
+            }
+            if method == "runtime.title_progress_status" {
+                return crate::title_progress::status(&self.state_root, params);
+            }
             if method == "runtime.player_resources" {return self.player_resources_read().map(|s|s.json());}
             if method == "runtime.player_status" {return crate::player_resources::status(&self.state_root,params);}
             if method == "runtime.menu_selection" {
@@ -2658,6 +2733,8 @@ mod imp {
                 "character_edit" => self.character_edit(&params),
                 "prestige_edit" => self.prestige_edit(&params),
                 "prestige_recover" => self.prestige_recover(&params),
+                "title_progress_edit" => self.title_progress_edit(&params),
+                "title_progress_recover" => self.title_progress_recover(&params),
                 "player_edit" => self.player_resources_edit(&params),
                 "player_recover" => self.player_resources_recover(&params),
                 "stop_override" => self.stop_override(),
@@ -3021,6 +3098,12 @@ mod imp {
             if method == "runtime.prestige_snapshot" {
                 return Self::unsupported();
             }
+            if method == "runtime.title_progress_snapshot" {
+                return Self::unsupported();
+            }
+            if method == "runtime.title_progress_status" {
+                return crate::title_progress::status(&self.state_root, params);
+            }
             if method == "runtime.player_resources" {return Self::unsupported();}
             if method == "runtime.player_status" {return crate::player_resources::status(&self.state_root,params);}
             if method == "runtime.status" {
@@ -3099,6 +3182,8 @@ mod imp {
                 | "inventory_snapshot"
                 | "prestige_edit"
                 | "prestige_recover"
+                | "title_progress_edit"
+                | "title_progress_recover"
                 | "player_edit"
                 | "player_recover"
                 | "character_edit" => Self::unsupported(),
