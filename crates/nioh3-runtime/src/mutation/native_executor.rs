@@ -51,12 +51,13 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// The three modes the shipped transport accepts.
+/// The bounded jobs the native transport accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchMode {
     Preview,
     Insert,
     Noop,
+    TitleProgress,
 }
 
 impl DispatchMode {
@@ -65,6 +66,7 @@ impl DispatchMode {
             Self::Preview => "preview",
             Self::Insert => "insert",
             Self::Noop => "noop",
+            Self::TitleProgress => "title_progress",
         }
     }
 
@@ -74,7 +76,13 @@ impl DispatchMode {
             Self::Insert => "single_native_insertion",
             Self::Preview => "preview",
             Self::Noop => "noop",
+            Self::TitleProgress => "title_progress",
         }
+    }
+
+    #[cfg(windows)]
+    fn builds_record(self) -> bool {
+        matches!(self, Self::Preview | Self::Insert)
     }
 }
 
@@ -2105,6 +2113,13 @@ mod windows_transport {
         }
 
         fn dispatch(&mut self, mode: DispatchMode, params: &Value) -> Result<Value, RuntimeError> {
+            if mode == DispatchMode::TitleProgress
+                && (self.expected_creation.is_none()
+                    || self.executable_sha256()?.as_deref()
+                        != Some(crate::mutation::native_abi::PC_V202_CANDIDATE_EXECUTABLE_SHA256))
+            {
+                return Err(rejected("Title progress requires the reviewed PC 2.02 executable"));
+            }
             let operation_id = params
                 .get("operation_id")
                 .and_then(Value::as_str)
@@ -2223,6 +2238,10 @@ mod windows_transport {
                 Some(session) => session,
                 None => self.open()?,
             };
+            if value["mode"] == "title_progress" {
+                self.retained_session = Some(session);
+                return Err(dispatch_error("The title operation must be checked through its own receipt"));
+            }
             let verified = Self::verify_outcome(self.layout, &mut value, &mut session);
             if !settled(&value) {
                 self.retained_session = Some(session);
@@ -2287,6 +2306,37 @@ mod windows_transport {
             .ok_or_else(|| rejected("Native receipt has no operation identity"))
     }
 
+    struct TitleMemory<'a, S> {
+        session: std::cell::RefCell<&'a mut S>,
+        base: u64,
+        process: crate::inventory::InventoryProcess,
+    }
+
+    impl<S: DebugSession> crate::inventory::InventoryMemory for TitleMemory<'_, S> {
+        fn module_base(&self) -> u64 { self.base }
+        fn process(&self) -> crate::inventory::InventoryProcess { self.process }
+        fn recheck_creation_filetime(&self) -> Result<u64, RuntimeError> {
+            self.session.borrow_mut().creation_time()?.parse().map_err(|_| dispatch_error("Invalid process identity"))
+        }
+        fn read(&self, address: u64, size: usize) -> Result<Vec<u8>, RuntimeError> {
+            self.session.borrow_mut().read(address, size)
+        }
+    }
+
+    fn title_capture<S: DebugSession>(
+        session: &mut S, base: u64, params: &Value,
+    ) -> Result<crate::title_progress::Snapshot, RuntimeError> {
+        let pid = session.pid();
+        let creation_filetime = params["process_creation_time"].as_str().and_then(|v| v.parse().ok())
+            .ok_or_else(|| rejected("Missing title process identity"))?;
+        let memory = TitleMemory {
+            session: std::cell::RefCell::new(session),
+            base,
+            process: crate::inventory::InventoryProcess { pid, creation_filetime },
+        };
+        crate::title_progress::snapshot(&memory)
+    }
+
     /// The shipped `_run` loop, in the synchronous shape this crate publishes:
     /// one dispatch, one durable receipt, no replay. It returns `Ok(())` when
     /// the receipt is settled either way and `Err` when ownership is retained.
@@ -2330,7 +2380,21 @@ mod windows_transport {
             }
             let container = data + layout.container_offset;
             let mut expected_record = None;
-            let descriptor = if mode == DispatchMode::Noop {
+            let title = if mode == DispatchMode::TitleProgress {
+                if !equipment {
+                    return Err(rejected("Title progress needs the exact PC 2.02 scheduler"));
+                }
+                let read_uint = |key: &str| params[key].as_u64().and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| rejected(format!("Missing title {key}")));
+                let before = title_capture(session, base, params)?;
+                if params["snapshot_id"] != before.id() { return Err(rejected("Title progress changed before preparation")); }
+                let desired = read_uint("target")?;
+                let selected = before.prepare(read_uint("title_id")?, desired)?.clone();
+                Some((before, selected, desired))
+            } else {
+                None
+            };
+            let descriptor = if !mode.builds_record() {
                 None
             } else {
                 let descriptor = hex_decode(
@@ -2453,7 +2517,7 @@ mod windows_transport {
             })?;
             allocation = Some(address);
             allocated_once = true;
-            let leaf = if mode == DispatchMode::Noop {
+            let leaf = if !mode.builds_record() {
                 None
             } else {
                 Some(base + layout.builder_rva)
@@ -2474,7 +2538,9 @@ mod windows_transport {
                     .as_ref()
                     .map(|expected| expected.get(0x30..0x32) == Some(&[0x05, 0x05][..]))
                     .unwrap_or(false);
-            let prefix = if equipment {
+            let prefix = if let Some((before, selected, desired)) = &title {
+                crate::title_progress::action(base, address, before.record, selected, *desired)
+            } else if equipment {
                 params
                     .get("native_equipment_seed")
                     .and_then(Value::as_u64)
@@ -2498,7 +2564,7 @@ mod windows_transport {
                 &original,
                 leaf,
                 address + DISPATCH_SOURCE_OFFSET,
-                if mode == DispatchMode::Noop {
+                if !mode.builds_record() {
                     None
                 } else {
                     Some(address + DISPATCH_DESCRIPTOR_OFFSET)
@@ -2662,6 +2728,8 @@ mod windows_transport {
                             let idle = scheduler != 0
                                 && context.rcx != 0
                                 && caller == base + layout.dispatch_return_rva
+                                && (title.is_none() || (armed && context.rsp % 16 == 8
+                                    && context.rcx == read_session_u64(session, base + crate::title_progress::PICKUP_QUEUE)?))
                                 && read_session_u32(
                                     session,
                                     scheduler + layout.scheduler_pending_offset,
@@ -2733,7 +2801,14 @@ mod windows_transport {
                             }
                         }
                         diagnostics.entry_hits_accepted += 1;
-                        if equipment && mode != DispatchMode::Noop {
+                        if let Some((before, _, _)) = &title {
+                            if &title_capture(session, base, params)? != before {
+                                diagnostics.stop_reason = STOP_OWNERSHIP_FAILURE;
+                                failure = Some(dispatch_error("Title progress changed before dispatch"));
+                                break;
+                            }
+                        }
+                        if equipment && mode.builds_record() {
                             if params
                                 .get("acquisition_order")
                                 .and_then(Value::as_u64)
@@ -2786,7 +2861,7 @@ mod windows_transport {
                                 }
                             }
                         }
-                        if mode != DispatchMode::Noop && equipment {
+                        if mode.builds_record() && equipment {
                             let baseline =
                                 equipment_fingerprint(session, layout, base, manager, data)?;
                             receipt["equipment_preview_before"] = baseline;
@@ -2854,7 +2929,11 @@ mod windows_transport {
                     session.resume(&event, true)?;
                     continue;
                 }
-                if context.rip == target && context.dr6 & 2 != 0 && !redirected {
+                let foreign_title = title.is_some() && (
+                    receipt["thread_id"].as_u64() != Some(u64::from(event.tid))
+                    || receipt["before"]["RSP"].as_u64().and_then(|rsp| rsp.checked_sub(0x48)) != Some(context.rsp)
+                );
+                if context.rip == target && context.dr6 & 2 != 0 && (!redirected || foreign_title) {
                     // The game reached the target by its own path, e.g. after an
                     // entry hit outside the idle window was let through. It
                     // never ran the stub, so it acknowledges nothing.
@@ -2871,6 +2950,25 @@ mod windows_transport {
                     context.dr6 &= !2;
                     context.eflags |= 0x10000;
                     session.set_context(event.tid, &context)?;
+                    if let Some((before, selected, desired)) = &title {
+                        acknowledged = true;
+                        let executed = read_session_u32(session, address + crate::title_progress::ACK)? == 1;
+                        let after = title_capture(session, base, params)?;
+                        let row = after.get(selected.id)?;
+                        if after.owner != before.owner || after.record != before.record {
+                            return Err(dispatch_error("The loaded character changed during title dispatch"));
+                        }
+                        receipt["title_readback"] = json!({
+                            "executed": executed, "target_matched": row.count == u64::from(*desired),
+                            "count": row.count.to_string(), "acquired": row.acquired
+                        });
+                        if !executed || row.count != u64::from(*desired) {
+                            failure = Some(dispatch_error("The game did not accept the title progress change"));
+                        }
+                        chosen = Some(event.tid);
+                        session.resume(&event, true)?;
+                        continue;
+                    }
                     let status = read_session_u32(session, address + DISPATCH_STATUS_OFFSET)?;
                     let source =
                         session.read(address + DISPATCH_SOURCE_OFFSET, layout.record_size)?;

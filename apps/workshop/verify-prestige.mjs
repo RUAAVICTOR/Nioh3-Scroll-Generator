@@ -2,13 +2,18 @@
 import {build} from 'esbuild';
 import {chromium} from 'playwright';
 import {createServer} from 'node:http';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import assert from 'node:assert/strict';
 import {withDarkTheme,arcTone} from './dark-theme.mjs';
 const output=resolve(process.env.NIOH3_UI_OUTPUT||'D:/Nioh3_v080_deliverables/deliverables/player-editor-20261015/resources/ui');
-assert.match(output,/^[Dd]:[\\/]/);
-await mkdir(output,{recursive:true});
+const serve=process.argv.includes('--serve');
+const port=Number(process.argv.find(argument=>argument.startsWith('--port='))?.slice(7) ?? 0);
+assert.ok(Number.isInteger(port)&&port>=0&&port<=65535,'Invalid preview port');
+if(!serve){
+ assert.match(output,/^[Dd]:[\\/]/);
+ await mkdir(output,{recursive:true});
+}
 const root=process.cwd();
 const built=await build({entryPoints:['apps/workshop/verify-prestige-fixture.tsx'],bundle:true,
  write:false,outdir:output,platform:'browser',format:'iife',jsx:'transform',jsxFactory:'localizedElement',
@@ -17,13 +22,47 @@ const built=await build({entryPoints:['apps/workshop/verify-prestige-fixture.tsx
  loader:{'.woff2':'dataurl'},define:{'process.env.NODE_ENV':'"production"'}});
 const script=built.outputFiles.find(f=>f.path.endsWith('.js')).text;
 const css=withDarkTheme(built.outputFiles.find(f=>f.path.endsWith('.css')).text,arcTone);
-await writeFile(join(output,'stylesheet.css'),css);
+if(!serve)await writeFile(join(output,'stylesheet.css'),css);
+const keys=[50152,19338,41583,29207,60307,1486,18917,50326,41813];
+const testRanks=Array.from({length:23},(_,level)=>({level,fame:level?level*28+12:0,points:level*50}));
+const catalog=serve?JSON.parse(await readFile(new URL('../../crates/nioh3-runtime/src/title_progress_catalog.json',import.meta.url),'utf8')):null;
+const ranks=catalog?.ranks??testRanks;
+const testTitles=[
+ {id:2829,category_id:29207,name:'狩猎饿鬼者',condition:'打倒了一定以上数量的饿鬼。',group:'2:6953',count:'37',threshold:50,fame:17,editable:true,acquired:false},
+ {id:30556,category_id:50152,name:'追求武士道者',condition:'累计造成武士伤害。',group:'0:207',count:'49999',threshold:50000,fame:22,editable:true,acquired:false}
+];
+const samples=new Map([
+ [2829,37],[927,50],[11953,12],[34032,8],[62869,29],[25030,30],[30556,32640],
+ [32763,21],[10559,17],[14998,6],[24085,44],[22637,2],[17846,18],[45733,18],[18914,7]
+]);
+const groupFor=row=>row.kind+':'+row.key;
+function previewTitles(definitions){
+ const counters=new Map(definitions.filter(row=>samples.has(row.id)).map(row=>[groupFor(row),samples.get(row.id)]));
+ return definitions.map(({id,category_id,name,description,kind,key,threshold,fame})=>{
+  const group=groupFor({kind,key});
+  if(!counters.has(group)){
+   const seed=(id*31+17)%100;
+   counters.set(group,kind===1?Number(seed<30):Math.floor(threshold*(seed<33?1.22:seed<48?0:seed/100)));
+  }
+  const count=counters.get(group);
+  return {id,category_id,name,condition:description,group,count:String(count),threshold,fame,editable:kind!==1,acquired:count>=threshold};
+ });
+}
+const titleFixture=catalog?previewTitles(catalog.titles):testTitles;
+const groups=keys.map((category_id,index)=>{
+ if(!serve)return {category_id,rank:10,fame:305,earned:500,spent:160,available:340,editable:index!==8};
+ const fame=[301,124,210,198,138,81,247,132,180][index];
+ const spent=[284,106,220,224,80,68,154,118,224][index];
+ const {level:rank,points:earned}=ranks.findLast(row=>row.fame<=fame);
+ return {category_id,rank,fame,earned,spent,available:earned-spent,editable:true};
+});
+const scriptJson=value=>JSON.stringify(value).replaceAll('<','\\u003c');
 const bridge=`
 const canned=async()=>({});
 window.nioh={handshake:canned,searchCatalog:canned,currentSearch:canned,resolveRecommendedLevel:canned,
  checkFeasibility:canned,snapshot:canned,cancelSearch:canned,restartWorker:canned};
 window.preferences={getLocale:async()=>localStorage.getItem('nioh3-ui-locale')||'zh-CN',setLocale:canned};
-window.support={diagnostics:async()=>({version:'0.8.9-test'}),exportDiagnostics:canned};
+window.support={diagnostics:async()=>({version:'0.8.9-${serve ? 'preview' : 'test'}'}),exportDiagnostics:canned};
 window.review={windowAction:canned,exportFeedback:canned,update:async()=>({phase:'current'}),
  favorites:async()=>[],log:canned,copyLog:canned,openLink:canned,copyText:canned,
  release:canned,retain:canned,preview:canned,auxiliary:canned,gameInstallation:async()=>null};
@@ -35,11 +74,12 @@ const resources={process_id:42,process_birth:'77',snapshot_id:'b'.repeat(64),exp
  {clan_id:3,rank:5,stored:'15915',tenure:'0'},{clan_id:7,rank:5,stored:'15915',tenure:'0'},
  {clan_id:50,rank:0,stored:'0',tenure:'0'}]};
 const emptyPlayer=(id=null)=>({player_edit:{operation_id:id,state:'rejected',field:null,clan_id:0,before:null,after:null,error:null}});
-const keys=[50152,19338,41583,29207,60307,1486,18917,50326,41813];
-const rows=keys.map((category_id,i)=>({category_id,rank:10,fame:305,earned:500,spent:160,
- available:340,editable:i!==8}));
+const rows=${scriptJson(groups)};
+const ranks=${scriptJson(ranks)};
 const empty=(id=null)=>({prestige_edit:{operation_id:id,state:'rejected',category_id:null,
  before:null,after:null,process_id:null,process_birth:null,error:null}});
+const titleFixture=${scriptJson(titleFixture)};
+const emptyTitle=(id=null)=>({title_progress_edit:{operation_id:id,state:'rejected',title_id:null,before:null,after:null,acquired:null,error:null}});
 window.operations={
  current:async()=>({job:null,busy:false}),
  execute:async({method,params})=>{
@@ -76,6 +116,31 @@ window.operations={
    return {prestige:{process_id:42,process_birth:'77',snapshot_id:'a'.repeat(64),max_budget:2000,
     experimental:true,categories:structuredClone(rows)}};
   }
+  if(method==='runtime.title_progress_snapshot'){
+   return {title_progress:{process_id:42,process_birth:'77',snapshot_id:'c'.repeat(64),titles:structuredClone(titleFixture),ranks}};
+  }
+  if(method==='runtime.title_progress_status')return window.fixture.titleReceipt||emptyTitle(params.operation_id||null);
+  if(method==='runtime.title_progress_recover'){
+   window.fixture.titleReceipt.title_progress_edit.state='verified';
+   return window.fixture.titleReceipt;
+  }
+  if(method==='runtime.title_progress_edit'){
+   const title=titleFixture.find(row=>row.id===params.title_id),before=title.count;
+   for(const shared of titleFixture.filter(row=>row.group===title.group)){
+    shared.count=String(params.target);
+    if(!shared.acquired&&params.target>=shared.threshold){
+     shared.acquired=true;
+     const account=rows.find(row=>row.category_id===shared.category_id);
+     account.fame=Math.min(ranks.at(-1).fame,account.fame+shared.fame);
+     const rank=ranks.findLast(row=>row.fame<=account.fame).level,reward=ranks[rank].points-ranks[account.rank].points;
+     account.rank=rank;account.earned+=reward;account.available+=reward;
+    }
+   }
+   window.fixture.titleReceipt={title_progress_edit:{operation_id:params.operation_id,state:'verified',
+    title_id:title.id,before,after:title.count,acquired:title.acquired,error:null}};
+   if(window.fixture.titleFailure){window.fixture.titleReceipt.title_progress_edit.state='uncertain';throw Error('injected title response loss');}
+   return window.fixture.titleReceipt;
+  }
   if(method==='runtime.prestige_status')return window.fixture.receipt||empty(params.operation_id||null);
   if(method==='runtime.prestige_recover'){
    if(window.fixture.receipt)window.fixture.receipt.prestige_edit.state='verified';
@@ -93,10 +158,15 @@ window.operations={
   throw Error('unexpected fixture method '+method);
  }
 };`;
-const html='<!doctype html><html><meta charset="utf-8"><style>'+css+'</style><div id="root"></div><script>'+
- bridge+'</script><script>'+script.replaceAll('</script','<\\/script')+'</script></html>';
-const server=createServer((_,res)=>{res.writeHead(200,{'content-type':'text/html;charset=utf-8'});res.end(html);});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const startOnPlayer=serve?'<script>const openPlayer=new MutationObserver(()=>{const tab=document.querySelector(\'.nav [data-page="player"]:enabled\');if(tab){openPlayer.disconnect();tab.click();}});openPlayer.observe(document.getElementById("root"),{subtree:true,childList:true,attributes:true});</script>':'';
+const html='<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><div id="root"></div><script>'+
+ bridge+'</script>'+startOnPlayer+'<script>'+script.replaceAll('</script','<\\/script')+'</script></html>';
+const server=createServer((_,res)=>{res.writeHead(200,{'content-type':'text/html;charset=utf-8','cache-control':'no-store'});res.end(html);});
+await new Promise(r=>server.listen(port,'127.0.0.1',r));
+if(serve){
+ console.log('http://127.0.0.1:'+server.address().port+'/?locale=zh-CN');
+ await new Promise(resolve=>server.once('close',resolve));
+}else{
 const browser=await chromium.launch({headless:true,channel:'msedge'});
 const checks=[],screenshots=[],errors=[];
 const check=(name,value)=>{assert.ok(value,name);checks.push(name);};
@@ -114,29 +184,46 @@ try{
   check(locale+' all four sections available',await page.locator('.player-editor-sections [role="tab"]').count()===4
     &&await page.locator('.player-editor-sections button:disabled').count()===0);
   check(locale+' nine categories',await page.locator('[data-prestige-category]').count()===9);
-  const first=page.locator('[data-prestige-category="50152"]'),input=first.locator('input'),review=first.locator('button');
-  check(locale+' missing record disabled',await page.locator('[data-prestige-category="41813"] input').isDisabled());
+  const first=page.locator('[data-prestige-category="50152"]'),review=page.locator('.prestige-budget button');
+  await page.locator('[data-prestige-category="41813"]').click();
+  check(locale+' missing record disabled',await review.isDisabled());
+  await first.click();await review.click();
+  const panel=page.locator('.prestige-review'),input=panel.locator('input'),confirm=panel.locator('button[type=submit]');
   for(const value of ['-1','1.2','2000']){
-   await input.fill(value);await review.click();
-   check(locale+' refuses '+value,await page.locator('.prestige-review').count()===0);
+   await input.fill(value);
+   check(locale+' refuses '+value,await confirm.isDisabled());
   }
-  await input.fill('123');await review.click();
-  const panel=page.locator('.prestige-review');
+  await input.fill('123');
   await panel.waitFor();check(locale+' review shows before and after',(await panel.innerText()).includes('340 → 123'));
   check(locale+' review alone never writes',await page.evaluate(()=>!window.fixture.calls.some(c=>c.method==='runtime.prestige_edit')));
   await page.keyboard.press('Escape');check(locale+' escape cancels review',await panel.count()===0);
-  await review.click();await page.evaluate(()=>window.fixture.delay=true);
-  await panel.locator('button').first().click();
+  await review.click();await input.fill('123');await page.evaluate(()=>window.fixture.delay=true);
+  await confirm.click();
   check(locale+' busy blocks duplicate review',await review.isDisabled());
   check(locale+' busy retains top-level page ownership',await page.locator('.nav button').evaluateAll(buttons=>buttons.every(b=>b.disabled)));
   await page.waitForFunction(()=>window.fixture.calls.filter(c=>c.method==='runtime.prestige_snapshot').length===2);
-  await page.waitForFunction(()=>document.querySelector('[data-prestige-category="50152"] dd:last-child')!==null);
+  await page.locator('.prestige-budget dd').first().waitFor();
   check(locale+' one confirmed write',await page.evaluate(()=>window.fixture.calls.filter(c=>c.method==='runtime.prestige_edit').length===1));
   check(locale+' exact reviewed identity and target',await page.evaluate(()=>{
    const p=window.fixture.calls.find(c=>c.method==='runtime.prestige_edit').params;
    return p.category_id===50152&&p.available===123&&p.process_id===42&&p.process_birth==='77'&&p.confirmed&&p.snapshot_id==='a'.repeat(64);
   }));
   check(locale+' settled reference cleared',await page.evaluate(()=>localStorage.getItem('nioh3-prestige-operation-v1')===null));
+  await page.locator('[data-prestige-category="29207"]').click();
+  const title=page.locator('[data-title-id="2829"]');
+  await title.locator('button').click();
+  await input.fill('51');
+  check(locale+' rejects progress above its own ceiling',await confirm.isDisabled());
+  await input.fill('50');
+  check(locale+' shows progress and expected title reward',(await panel.innerText()).includes('37 → 50 / 50'));
+  check(locale+' title review alone never writes',await page.evaluate(()=>!window.fixture.calls.some(c=>c.method==='runtime.title_progress_edit')));
+  await confirm.click();
+  await page.waitForFunction(()=>document.querySelector('[data-title-id="2829"] progress')?.value===50);
+  check(locale+' title write uses its reviewed snapshot',await page.evaluate(()=>{
+   const p=window.fixture.calls.find(c=>c.method==='runtime.title_progress_edit').params;
+   return p.title_id===2829&&p.target===50&&p.process_id===42&&p.process_birth==='77'&&p.confirmed&&p.snapshot_id==='c'.repeat(64);
+  }));
+  check(locale+' reads back the game-awarded points',await page.locator('.prestige-budget dd').first().innerText()==='390');
   check(locale+' compatibility fixture stays quiet',await page.locator('.runtime-compatibility-banner').count()===0);
   const shot=join(output,'prestige-'+locale+'.png');await page.screenshot({path:shot,fullPage:true,animations:'disabled'});screenshots.push(shot);
   await page.evaluate(()=>document.documentElement.dataset.theme='dark');
@@ -146,15 +233,15 @@ try{
     return {body:color('body'),nav:color('.nav [data-page="player"]'),label:color('.prestige-category dt'),
       active:color('.player-editor-sections .active'),other:color('.player-editor-sections button:not(.active)')};
   }),null,2));
-  check(locale+' dark palette applied',await first.evaluate(card=>getComputedStyle(card).backgroundColor!=='rgb(255, 255, 255)'));
+  check(locale+' dark palette applied',await page.locator('.prestige-category').evaluate(card=>getComputedStyle(card).backgroundColor!=='rgb(255, 255, 255)'));
   check(locale+' dark labels and hints stay legible',await page.evaluate(()=>{
     const luminance=color=>{
       const values=color.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;});
       return values[0]*0.2126+values[1]*0.7152+values[2]*0.0722;
     };
-    return ['.prestige-category dt','.character-hint','.notice-warning'].every(selector=>{
+    return ['.prestige-category dt','.prestige-category-summary p','.prestige-category-heading'].every(selector=>{
       const node=document.querySelector(selector);
-      const background=selector==='.prestige-category dt'?node.closest('.prestige-category'):node.closest('main');
+      const background=node.closest('.prestige-category,.prestige-categories');
       const fg=luminance(getComputedStyle(node).color),bg=luminance(getComputedStyle(background).backgroundColor);
       return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05)>=4.5;
     });
@@ -214,17 +301,18 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port);
  await page.locator('.nav [data-page="player"]').click();
  const first=page.locator('[data-prestige-category="50152"]');await first.waitFor();
- await first.locator('input').fill('99');await first.locator('button').click();
+ await first.click();await page.locator('.prestige-budget button').click();
+ await page.locator('.prestige-review input').fill('99');
  await page.evaluate(()=>window.fixture.failure=true);
- await page.locator('.prestige-review button').first().click();await page.locator('.prestige-recovery').waitFor();
+ await page.locator('.prestige-review button[type=submit]').click();await page.locator('.prestige-recovery').waitFor();
  check('lost reply retains operation UUID',await page.evaluate(()=>!!localStorage.getItem('nioh3-prestige-operation-v1')));
- check('lost reply disables further write controls',await first.locator('button').isDisabled());
+ check('lost reply disables further write controls',await page.locator('.prestige-budget button').isDisabled());
  await page.locator('.prestige-recovery button').first().click();
  check('status never replays write',await page.evaluate(()=>window.fixture.calls.filter(c=>c.method==='runtime.prestige_edit').length===1));
  await page.locator('.nav button').nth(4).click();await page.locator('.character-sections').waitFor();
  await page.locator('.nav [data-page="player"]').click();await page.locator('.prestige-recovery').waitFor();
  check('pending operation survives top-level navigation',await page.evaluate(()=>window.fixture.calls.filter(c=>c.method==='runtime.prestige_edit').length===1)
-   &&await page.locator('[data-prestige-category] button:enabled').count()===0);
+   &&await page.locator('.prestige-budget button:enabled,.prestige-edit-title:enabled').count()===0);
  await page.evaluate(()=>localStorage.removeItem('nioh3-prestige-operation-v1'));
  // Remount the production component without resetting the simulated durable backend.
  await page.evaluate(()=>location.hash='recovery');
@@ -238,16 +326,37 @@ try{
  await page.waitForFunction(()=>localStorage.getItem('nioh3-prestige-operation-v1')===null);
  check('recovery only observes',await page.evaluate(()=>!window.fixture.calls.some(c=>c.method==='runtime.prestige_edit')));
  await context.close();
+ const titleLossContext=await browser.newContext({viewport:{width:1100,height:900}});
+ const titleLoss=await titleLossContext.newPage();
+ titleLoss.on('pageerror',error=>errors.push(String(error)));
+ await titleLoss.goto('http://127.0.0.1:'+server.address().port);
+ await titleLoss.locator('.nav [data-page="player"]').click();
+ await titleLoss.locator('[data-title-id="2829"] button').click();
+ await titleLoss.locator('.prestige-review input').fill('50');
+ await titleLoss.evaluate(()=>window.fixture.titleFailure=true);
+ await titleLoss.locator('.prestige-review button[type=submit]').click();
+ await titleLoss.waitForFunction(()=>document.querySelector('.prestige-recovery button')?.disabled===false);
+ check('title reply loss keeps the reference and blocks both edit buttons',await titleLoss.evaluate(()=>
+   !!localStorage.getItem('nioh3-title-progress-operation-v1') &&
+   document.querySelector('.prestige-budget button').disabled &&
+   document.querySelector('[data-title-id="2829"] button').disabled));
+ await titleLoss.locator('.prestige-recovery button').last().click();
+ await titleLoss.waitForFunction(()=>!localStorage.getItem('nioh3-title-progress-operation-v1'));
+ check('title recovery re-observes the write without replay',await titleLoss.evaluate(()=>
+   window.fixture.calls.filter(c=>c.method==='runtime.title_progress_edit').length===1 &&
+   window.fixture.calls.filter(c=>c.method==='runtime.title_progress_recover').length===1));
+ await titleLossContext.close();
  const blocked=await browser.newContext({viewport:{width:1100,height:900}}),blockedPage=await blocked.newPage();
  await blockedPage.goto('http://127.0.0.1:'+server.address().port);
  await blockedPage.locator('.nav [data-page="player"]').click();
  const blockedRow=blockedPage.locator('[data-prestige-category="50152"]');await blockedRow.waitFor();
- await blockedRow.locator('input').fill('77');await blockedRow.locator('button').click();
+ await blockedRow.click();await blockedPage.locator('.prestige-budget button').click();
+ await blockedPage.locator('.prestige-review input').fill('77');
  await blockedPage.evaluate(()=>{
    const original=Storage.prototype.setItem;
    Storage.prototype.setItem=function(key,value){if(key==='nioh3-prestige-operation-v1')throw Error('injected storage failure');return original.call(this,key,value);};
  });
- await blockedPage.locator('.prestige-review button').first().click();
+ await blockedPage.locator('.prestige-review button[type=submit]').click();
  await blockedPage.waitForFunction(()=>!document.querySelector('.prestige-review button').disabled);
  check('failed recovery-reference storage refuses before dispatch',await blockedPage.evaluate(()=>!window.fixture.calls.some(c=>c.method==='runtime.prestige_edit')));
  await blocked.close();
@@ -259,7 +368,7 @@ try{
  await absentPage.waitForFunction(()=>!document.querySelector('.nav [data-page="player"]').disabled);
  check('missing game keeps editor available without write controls',await absentPage.locator('.player-editor').count()===1
    &&await absentPage.locator('[data-prestige-category]').count()===0);
- check('missing game has readable error',(await absentPage.locator('.prestige-editor').innerText()).includes('未能读取或修改恩惠点数'));
+ check('missing game has readable error',(await absentPage.locator('.prestige-editor').innerText()).includes('未能读取或修改人物数据'));
  await absent.close();
  const loss=await browser.newContext({viewport:{width:1100,height:740}}),lossPage=await loss.newPage();
  lossPage.on('pageerror',error=>errors.push(String(error)));
@@ -279,7 +388,7 @@ try{
  check('resource pending ownership spans resource tabs',await lossPage.locator('.player-recovery').count()===1
    &&await lossPage.locator('[data-resource-field] button:enabled').count()===0);
  await lossPage.locator('#player-prestige-tab').click();await lossPage.locator('[data-prestige-category]').first().waitFor();
- check('uncertain resource blocks prestige controls',await lossPage.locator('[data-prestige-category] button:enabled').count()===0);
+ check('uncertain resource blocks prestige controls',await lossPage.locator('.prestige-budget button:enabled,.prestige-edit-title:enabled').count()===0);
  await lossPage.locator('#player-glory-tab').click();await lossPage.locator('.player-recovery').waitFor();
  await lossPage.evaluate(()=>localStorage.removeItem('nioh3-player-resource-operation-v1'));
  const resourceReceipt=await lossPage.evaluate(()=>window.fixture.playerReceipt);
@@ -317,3 +426,4 @@ try{
  await browser.close();await new Promise(r=>server.close(r));
 }
 console.log(JSON.stringify({checks:checks.length,screenshots,errors}));
+}

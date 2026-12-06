@@ -7,7 +7,7 @@ fn fail(detail: impl Into<String>) -> HostError {
     HostError::coded("PLAYER_EDIT_REFUSED", detail)
 }
 pub(crate) fn assert_no_pending(root: &Path) -> Result<(), HostError> {
-    for namespace in ["prestige-points", "player-resources"] {
+    for namespace in ["prestige-points", "player-resources", "title-progress"] {
         let directory = root.join(namespace);
         if !directory.try_exists().map_err(|e| fail(e.to_string()))? {
             continue;

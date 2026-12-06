@@ -1719,3 +1719,49 @@ NPC武器	NPC weapon	NPC武器
 家老	Karo	家老
 宿老	Shukuro	宿老
 账号与角色的武功同步标记不同；请在游戏内正常获取或消费武功后重新读取。	The account and character Glory sync markers differ. Gain or spend Glory normally in the game, then reload.	アカウントと人物の武功同期マーカーが異なります。ゲーム内で通常どおり武功を獲得または消費してから再読込してください。
+修改角色的称号进度、恩惠点数、储存精华、武功、武家阶级与常世的残思。	Edit title progress, Prestige Points, stored Amrita, Glory, clan rank and Soul Fragments.	称号の進捗、恩恵ポイント、貯蔵アムリタ、武功、武家の役職、常世の残思を変更します。
+九类称号进度与恩惠点数	Title progress and Prestige Points in nine categories	9カテゴリの称号進捗と恩恵ポイント
+称号与恩惠点数	Titles and Prestige Points	称号と恩恵ポイント
+称号类别	Title category	称号カテゴリ
+有待核对的人物修改	Pending player edit	確認待ちの人物編集
+人物修改核对	Verify player edit	人物編集を確認
+称号进度已写入并核对。	Title progress was applied and verified.	称号の進捗を変更し、確認しました。
+恩惠点数已写入并核对。	Prestige Points were applied and verified.	恩恵ポイントを変更し、確認しました。
+原游戏进程已结束。请重新读取当前角色。	The original game process ended. Reload the current character.	元のゲームプロセスは終了しました。現在のキャラクターを再読み込みしてください。
+本次修改未应用，请重新读取人物数据。	The edit was not applied. Reload character data.	変更は適用されませんでした。キャラクターデータを再読み込みしてください。
+操作结果尚未确认，请先核对上次操作。	The outcome is unconfirmed. Check the previous operation first.	変更結果を確認できていません。前回の操作を確認してください。
+未能读取或修改人物数据。请在支持的 PC v2.02 版本中加载角色后重试。	Could not read or edit character data. Load a character in PC v2.02 and retry.	キャラクターデータを取得または変更できませんでした。対応するPC版v2.02でキャラクターを読み込んでから再試行してください。
+当前类别的恩惠点数	Prestige Points for the current category	現在のカテゴリの恩恵ポイント
+修改点数	Edit points	ポイントを変更
+称号进度	Title progress	称号の進捗
+暂时无法读取称号进度。可重新读取人物数据。	Title progress is unavailable. Reload character data to try again.	称号の進捗を取得できませんでした。キャラクターデータを再読み込みしてください。
+称号与条件	Title and condition	称号と獲得条件
+完成进度	Progress	進捗
+取得状态	Acquisition	獲得状況
+条件达成	Condition met	条件達成
+条件未达成	Condition unmet	条件未達成
+已取得	Acquired	獲得済み
+未取得	Unacquired	未獲得
+修改进度	Edit progress	進捗を変更
+事件条件	Event condition	イベント条件
+称号列表分页	Title list pages	称号一覧のページ
+进入游戏后读取称号与恩惠点数。	Load a character to read titles and Prestige Points.	キャラクターを読み込むと称号と恩恵ポイントを確認できます。
+修改恩惠点数	Edit Prestige Points	恩恵ポイントを変更
+修改称号进度	Edit title progress	称号の進捗を変更
+当前可用点数	Available points	使用可能ポイント
+当前累计值	Current total	現在の累計値
+目标累计值	Target total	目標累計値
+请输入范围内的整数。	Enter a whole number within range.	範囲内の整数を入力してください。
+共用同一统计项的称号会同步更新。	Titles using the same counter update together.	同じカウンターを使う称号は同時に更新されます。
+已取得的称号及奖励会保留。	Acquired titles and their rewards are retained.	獲得済みの称号と報酬は保持されます。
+· 名声分数	· Reputation	・名声スコア
+可用恩惠点数	Available Prestige Points	使用可能な恩恵ポイント
+修改进度：	Edit progress: 	進捗を変更：
+可输入 0–	Enter 0–	入力範囲 0–
+已分配	Allocated	割当済み
+，修改后总点数	, new total 	、変更後の合計
+显示进度	Displayed progress	表示進捗
+预计取得	Expected to acquire	獲得見込み
+名声 +	 Reputation +	の名声 +
+· 恩惠点数 +	· Prestige Points +	・恩恵ポイント +
+确认写入	Confirm edit	変更を確定

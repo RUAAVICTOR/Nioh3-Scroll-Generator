@@ -1,207 +1,319 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { PrestigeSnapshot, PrestigeEdit } from "../../packages/contracts/protected-responses";
+import type { PrestigeSnapshot, PrestigeEdit, TitleProgressSnapshot, TitleProgressEdit } from "../../packages/contracts/protected-responses";
 import { runtimeObserver } from "./save-workspace";
 import { Notice } from "./Notice";
 import "./prestige-editor.css";
 
-const storageKey = "nioh3-prestige-operation-v1";
-const labels: Record<number, string> = {
-  50152: "武士", 19338: "忍者", 41583: "战法", 29207: "讨伐", 60307: "强敌",
-  1486: "地狱", 18917: "探索", 50326: "设施", 41813: "收集",
-};
-type Snapshot = PrestigeSnapshot["prestige"];
-type Result = PrestigeEdit["prestige_edit"];
-type Review = { snapshot: Snapshot; category: Snapshot["categories"][number]; available: number };
-function pendingId() {
+const categories = [
+  [50152, "武士"], [19338, "忍者"], [41583, "战法"], [29207, "讨伐"], [60307, "强敌"],
+  [1486, "地狱"], [18917, "探索"], [50326, "设施"], [41813, "收集"],
+] as const;
+const labels = new Map<number, string>(categories);
+const storageKeys = { points: "nioh3-prestige-operation-v1", progress: "nioh3-title-progress-operation-v1" };
+const pageSize = 6;
+const format = new Intl.NumberFormat().format;
+const featuredTitles = new Map<number, number[]>([
+  [50326, [17846, 27644]], [41813, [45733, 52874, 4067, 18914, 8443]],
+]);
+type BudgetSnapshot = PrestigeSnapshot["prestige"];
+type TitleSnapshot = TitleProgressSnapshot["title_progress"];
+type Category = BudgetSnapshot["categories"][number];
+type Title = TitleSnapshot["titles"][number];
+type Mode = keyof typeof storageKeys;
+type Pending = { mode: Mode; id: string };
+type Review =
+  | { mode: "points"; snapshot: BudgetSnapshot; category: Category }
+  | { mode: "progress"; snapshot: TitleSnapshot; category: Category; title: Title };
+
+function savedOperation(mode: Mode): Pending | null {
   try {
-    const value = localStorage.getItem(storageKey);
-    return value && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) ? value : null;
+    const id = localStorage.getItem(storageKeys[mode]);
+    return id && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? { mode, id } : null;
   } catch { return null; }
 }
-const terminal = (state: Result["state"]) => state !== "uncertain";
 
-/** One category at a time; response loss retains its UUID and never replays a write. */
+function previewRewards(title: Title, target: number, snapshot: TitleSnapshot, budgets: BudgetSnapshot) {
+  const attained = snapshot.titles.filter(other =>
+    title.group === other.group && !other.acquired && target >= other.threshold);
+  const changes = budgets.categories.flatMap(category => {
+    const reward = attained.filter(other => other.category_id === category.category_id)
+      .reduce((sum, other) => sum + other.fame, 0);
+    if (!reward) return [];
+    const cap = snapshot.ranks.at(-1)?.fame ?? 1100;
+    const rank = [...snapshot.ranks].reverse().find(row => row.fame <= Math.min(cap, category.fame + reward));
+    return [{
+      name: labels.get(category.category_id),
+      fame: Math.min(cap, category.fame + reward) - category.fame,
+      points: (rank?.points ?? 0) - (snapshot.ranks[category.rank]?.points ?? 0),
+    }];
+  });
+  return { attained, changes };
+}
+
 export function PrestigeEditor({ onBusy }: { onBusy?: (value: boolean) => void }) {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [budget, setBudget] = useState<BudgetSnapshot | null>(null);
+  const [progress, setProgress] = useState<TitleSnapshot | null>(null);
+  const [category, setCategory] = useState<number>(29207);
+  const [page, setPage] = useState(0);
   const [review, setReview] = useState<Review | null>(null);
-  const [pending, setPending] = useState<string | null>(pendingId);
-  const [result, setResult] = useState<Result | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState(() => savedOperation("points") ?? savedOperation("progress"));
   const [resourcesPending, setResourcesPending] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [progressError, setProgressError] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(false), running = useRef(false), callbacks = useRef(onBusy);
   callbacks.current = onBusy;
-  const reviewHeading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  useEffect(() => {
-    if (!review) return;
-    reviewHeading.current?.focus();
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !running.current) setReview(null);
-    };
-    document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
-  }, [review]);
 
   async function run(task: () => Promise<void>) {
     if (running.current) return;
-    running.current = true; setBusy(true); callbacks.current?.(true); setMessage("");
+    running.current = true;
+    setBusy(true); callbacks.current?.(true); setMessage("");
     try { await task(); }
     catch {
-      if (mounted.current) setMessage(pendingId()
-        ? "操作结果尚未确认，请先核对上次操作，不要重复写入。"
-        : "未能读取或修改恩惠点数。请确认已进入游戏，使用支持的 PC v2.02 版本后重新读取。");
+      if (mounted.current) setMessage(savedOperation("points") || savedOperation("progress")
+        ? "操作结果尚未确认，请先核对上次操作。"
+        : "未能读取或修改人物数据。请在支持的 PC v2.02 版本中加载角色后重试。");
     } finally {
       running.current = false;
       if (mounted.current) setBusy(false);
       callbacks.current?.(false);
     }
   }
+
   async function read() {
-    const reply = await window.operations.execute({ method: "runtime.prestige_snapshot", params: {} });
-    if (!reply || !("prestige" in reply)) throw Error("PRESTIGE_SNAPSHOT_EXPECTED");
-    if (!mounted.current) return;
-    setSnapshot(reply.prestige); setReview(null);
-    setDrafts(Object.fromEntries(reply.prestige.categories.map(row => [row.category_id, String(row.available)])));
-  }
-  function adopt(reply: unknown, id: string) {
-    if (!reply || typeof reply !== "object" || !("prestige_edit" in reply)) throw Error("PRESTIGE_RESULT_EXPECTED");
-    const next = (reply as PrestigeEdit).prestige_edit;
-    if (next.operation_id !== id) throw Error("PRESTIGE_RECEIPT_MISMATCH");
-    // The durable reference remains valid even if navigation hid the component.
-    if (terminal(next.state)) {
-      try { if (localStorage.getItem(storageKey) === id) localStorage.removeItem(storageKey); }
-      catch { /* A retained terminal UUID is safe: status never replays its write. */ }
+    setReview(null);
+    setBudget(null);
+    setProgress(null);
+    const points = await window.operations.execute({ method: "runtime.prestige_snapshot", params: {} });
+    if (!points || !("prestige" in points)) throw Error("PRESTIGE_SNAPSHOT_EXPECTED");
+    if (mounted.current) setBudget(points.prestige);
+    try {
+      const titles = await window.operations.execute({ method: "runtime.title_progress_snapshot", params: {} });
+      if (!titles || !("title_progress" in titles) || titles.title_progress.process_id !== points.prestige.process_id ||
+        titles.title_progress.process_birth !== points.prestige.process_birth) throw Error("TITLE_PROGRESS_SNAPSHOT_EXPECTED");
+      if (mounted.current) { setProgress(titles.title_progress); setProgressError(false); }
+    } catch {
+      if (mounted.current) setProgressError(true);
     }
-    if (!mounted.current) return next;
-    setResult(next); setReview(null);
-    if (terminal(next.state)) setPending(null);
-    setMessage(next.state === "verified"
-      ? "恩惠点数已写入并核对。请在游戏中确认效果，并正常存档。"
-      : next.state === "uncertain"
-        ? "操作结果尚未确认，请先核对上次操作，不要重复写入。"
-        : next.state === "expired"
-          ? "原游戏进程已结束。请重新读取当前角色并核对点数。"
-          : next.state === "not_applied"
-            ? "当前仍为修改前的点数，未重新执行写入。"
-            : "本次未执行新的写入，请重新读取点数后核对。");
-    return next;
   }
-  async function check(id: string, recover = false) {
-    const execute = () => window.operations.execute({
-      method: recover ? "runtime.prestige_recover" : "runtime.prestige_status",
-      params: { operation_id: id },
-    });
+
+  function adopt(operation: Pending, result: PrestigeEdit["prestige_edit"] | TitleProgressEdit["title_progress_edit"]) {
+    if (result.operation_id !== operation.id) throw Error("PLAYER_EDIT_RECEIPT_MISMATCH");
+    try {
+      if (result.state === "uncertain") localStorage.setItem(storageKeys[operation.mode], operation.id);
+      else {
+        if (localStorage.getItem(storageKeys[operation.mode]) === operation.id) localStorage.removeItem(storageKeys[operation.mode]);
+      }
+    } catch { /* The durable worker receipt remains authoritative. */ }
+    if (mounted.current) {
+      setReview(null);
+      setPending(result.state === "uncertain" ? operation : null);
+      setMessage(result.state === "verified"
+        ? operation.mode === "points" ? "恩惠点数已写入并核对。" : "称号进度已写入并核对。"
+        : result.state === "uncertain" ? "操作结果尚未确认，请先核对上次操作。"
+          : result.state === "expired" ? "原游戏进程已结束。请重新读取当前角色。"
+            : "本次修改未应用，请重新读取人物数据。");
+    }
+    return result.state;
+  }
+
+  async function check(operation: Pending, recover = false) {
+    const params = { operation_id: operation.id };
+    const execute = () => operation.mode === "points"
+      ? window.operations.execute({ method: recover ? "runtime.prestige_recover" : "runtime.prestige_status", params })
+      : window.operations.execute({ method: recover ? "runtime.title_progress_recover" : "runtime.title_progress_status", params });
     const reply = runtimeObserver ? await runtimeObserver.run(execute) : await execute();
-    const next = adopt(reply, id);
-    if (mounted.current && next && terminal(next.state)) {
-      setSnapshot(null); setDrafts({});
+    const result = reply && (operation.mode === "points" && "prestige_edit" in reply ? reply.prestige_edit
+      : operation.mode === "progress" && "title_progress_edit" in reply ? reply.title_progress_edit : null);
+    if (!result) throw Error("PLAYER_EDIT_RECEIPT_EXPECTED");
+    if (adopt(operation, result) !== "uncertain" && mounted.current) {
+      try { await read(); } catch { /* Keep the receipt outcome even if the process ended. */ }
     }
   }
+
   useEffect(() => {
-    // StrictMode re-runs effects; the running guard keeps one initial request.
+    mounted.current = true;
     void run(async () => {
-      const resources = await window.operations.execute({method:"runtime.player_status",params:{}});
-      if (resources && "player_edit" in resources && resources.player_edit.state === "uncertain") {
-        if (mounted.current) { setResourcesPending(true); setMessage("请先到人物资源分区核对上次操作。"); }
+      const resources = await window.operations.execute({ method: "runtime.player_status", params: {} });
+      if ("player_edit" in resources && resources.player_edit.state === "uncertain" && mounted.current) {
+        setResourcesPending(true); setMessage("请先到人物资源分区核对上次操作。");
       }
       if (pending) return check(pending);
-      const reply = await window.operations.execute({ method: "runtime.prestige_status", params: {} });
-      if (!reply || !("prestige_edit" in reply)) throw Error("PRESTIGE_RESULT_EXPECTED");
-      const found = reply.prestige_edit.operation_id;
-      if (found) {
-        localStorage.setItem(storageKey, found);
-        if (mounted.current) setPending(found);
-        adopt(reply, found);
-      } else await read();
+      const points = await window.operations.execute({ method: "runtime.prestige_status", params: {} });
+      if ("prestige_edit" in points && points.prestige_edit.operation_id) {
+        if (adopt({ mode: "points", id: points.prestige_edit.operation_id }, points.prestige_edit) === "uncertain") return;
+      }
+      try {
+        const titles = await window.operations.execute({ method: "runtime.title_progress_status", params: {} });
+        if ("title_progress_edit" in titles && titles.title_progress_edit.operation_id) {
+          if (adopt({ mode: "progress", id: titles.title_progress_edit.operation_id }, titles.title_progress_edit) === "uncertain") return;
+        }
+      } catch { /* The existing prestige route remains available independently. */ }
+      await read();
     });
+    return () => { mounted.current = false; };
   }, []);
 
+  useEffect(() => {
+    if (review && dialog.current && !dialog.current.open) {
+      dialog.current.showModal();
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [review]);
+
+  const selected = budget?.categories.find(row => row.category_id === category);
+  const categoryRows = progress?.titles.filter(title => title.category_id === category) ?? [];
+  const featured = featuredTitles.get(category) ?? [];
+  const rows = [
+    ...featured.flatMap(id => categoryRows.filter(title => title.id === id)),
+    ...categoryRows.filter(title => !featured.includes(title.id)),
+  ];
+  const completed = rows.filter(row => row.acquired).length;
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const locked = busy || !!pending || resourcesPending;
+  const current = review?.mode === "points" ? String(review.category.available) : review?.title.count ?? "";
+  const maximum = review?.mode === "points" ? review.snapshot.max_budget - review.category.spent
+    : review?.title.threshold ?? 0;
+  const text = draft.trim();
+  const target = /^\d+$/.test(text) ? Number(text) : NaN;
+  const valid = Number.isInteger(target) && target >= 0 && target <= maximum;
+  const changed = valid && BigInt(target) !== BigInt(current || "0");
+  const impact = review?.mode === "progress" && budget && valid ? previewRewards(review.title, target, review.snapshot, budget) : null;
+
+  function open(edit: Review) {
+    if (locked) return;
+    const value = edit.mode === "points" ? String(edit.category.available) : edit.title.count;
+    setDraft(value);
+    setReview(edit);
+  }
+
   async function write() {
-    if (!review || pending || resourcesPending || running.current) return;
-    const selected = review;
+    if (!review || locked || !changed) return;
+    const edit = review;
     await run(async () => {
-      const id = crypto.randomUUID();
-      // Failure to retain the recovery reference aborts before any dispatch.
-      localStorage.setItem(storageKey, id); setPending(id); setReview(null);
-      const execute = () => window.operations.execute({
-        method: "runtime.prestige_edit",
-        params: {
-          operation_id: id, snapshot_id: selected.snapshot.snapshot_id,
-          process_id: selected.snapshot.process_id, process_birth: selected.snapshot.process_birth,
-          category_id: selected.category.category_id, available: selected.available, confirmed: true,
-        },
-      });
+      const operation = { mode: edit.mode, id: crypto.randomUUID() };
+      localStorage.setItem(storageKeys[operation.mode], operation.id);
+      setPending(operation); setReview(null);
+      const params = {
+        operation_id: operation.id, snapshot_id: edit.snapshot.snapshot_id,
+        process_id: edit.snapshot.process_id, process_birth: edit.snapshot.process_birth, confirmed: true as const,
+      };
+      const execute = () => edit.mode === "points"
+        ? window.operations.execute({ method: "runtime.prestige_edit", params: { ...params, category_id: edit.category.category_id, available: target } })
+        : window.operations.execute({ method: "runtime.title_progress_edit", params: { ...params, title_id: edit.title.id, target } });
       const reply = runtimeObserver ? await runtimeObserver.run(execute) : await execute();
-      const next = adopt(reply, id);
-      if (next?.state === "verified" && mounted.current) {
-        // Keep a verified write result even when the independent refresh fails.
-        try { await read(); } catch { setSnapshot(null); }
+      const result = reply && (edit.mode === "points" && "prestige_edit" in reply ? reply.prestige_edit
+        : edit.mode === "progress" && "title_progress_edit" in reply ? reply.title_progress_edit : null);
+      if (!result) throw Error("PLAYER_EDIT_RECEIPT_EXPECTED");
+      if (adopt(operation, result) !== "uncertain" && mounted.current) {
+        try { await read(); } catch { /* The verified result stays visible. */ }
       }
     });
   }
-  function prepare(row: Snapshot["categories"][number]) {
-    if (!snapshot || pending || resourcesPending || busy) return;
-    const text = drafts[row.category_id]?.trim() ?? "";
-    if (!/^\d+$/.test(text)) { setMessage("请输入有效的非负整数。"); return; }
-    const available = Number(text);
-    if (!Number.isSafeInteger(available) || available + row.spent > snapshot.max_budget) {
-      setMessage("目标可用点数加已分配点数不得超过 2000。"); return;
-    }
-    if (available === row.available) { setMessage("没有需要修改的内容。"); return; }
-    setMessage(""); setResult(null);
-    setReview({ snapshot, category: row, available });
-  }
+
   return <section className="prestige-editor" aria-label="称号恩惠">
     <div className="character-toolbar">
-      <h2>称号恩惠点数</h2>
-      <button onClick={() => void run(read)} disabled={busy || !!pending}>重新读取点数</button>
+      <h2>称号与恩惠点数</h2>
+      <button onClick={() => void run(read)} disabled={busy || !!pending}>重新读取</button>
     </div>
-    <p className="character-hint">修改正在运行的游戏中的可用恩惠点数。九个类别独立计算，每类总点数最多设为 2000，已分配点数保持不变。</p>
-    <Notice tone="warning" text="此功能尚未完成实机验证。写入后请在游戏内核对，保存和重载效果仍待确认。" />
     <Notice text={message} />
-    {pending && <section className="character-plan prestige-recovery" aria-label="恩惠操作核对">
-      <h3>有待核对的恩惠操作</h3>
-      <p>重新读取操作记录或核对当前游戏，只会检查结果，不会重复写入。</p>
+    {pending && <section className="character-plan prestige-recovery" aria-label="人物修改核对">
+      <h3>有待核对的人物修改</h3>
       <div className="character-actions">
         <button disabled={busy} onClick={() => void run(() => check(pending))}>读取操作记录</button>
         <button disabled={busy} onClick={() => void run(() => check(pending, true))}>恢复核对</button>
       </div>
     </section>}
-    {review && <section className="character-plan prestige-review" aria-labelledby="prestige-review-title">
-      <h3 id="prestige-review-title" ref={reviewHeading} tabIndex={-1}>确认恩惠点数修改</h3>
-      <dl>
-        <div><dt>类别</dt><dd>{labels[review.category.category_id]}</dd></div>
-        <div><dt>可用点数</dt><dd>{review.category.available} → {review.available}</dd></div>
-        <div><dt>已分配点数</dt><dd>{review.category.spent}</dd></div>
-      </dl>
-      <p>仅修改所选类别的点数，不改变称号、名声阶级或已分配的恩惠。</p>
-      <div className="character-actions">
-        <button className="primary" disabled={busy} onClick={() => void write()}>确认写入恩惠点数</button>
-        <button disabled={busy} onClick={() => setReview(null)}>取消</button>
-      </div>
-    </section>}
-    {snapshot && <div className="prestige-grid">
-      {snapshot.categories.map(row => <section className="prestige-category" key={row.category_id} data-prestige-category={row.category_id}>
-        <h3>{labels[row.category_id]}</h3>
-        <dl>
-          <div><dt>名声阶级</dt><dd>{row.rank}</dd></div>
-          <div><dt>名声分数</dt><dd>{row.fame}</dd></div>
-          <div><dt>已分配点数</dt><dd>{row.spent}</dd></div>
-          <div><dt>可用点数</dt><dd>{row.available}</dd></div>
-        </dl>
-        <label><span>目标可用点数</span><input inputMode="numeric" aria-label="目标可用点数"
-          value={drafts[row.category_id] ?? ""} disabled={busy || !!pending || resourcesPending || !row.editable}
-          onChange={event => { setDrafts(old => ({ ...old, [row.category_id]: event.target.value })); setReview(null); }} /></label>
-        <button disabled={busy || !!pending || resourcesPending || !row.editable}
-          onClick={() => prepare(row)}>核对修改</button>
-        {!row.editable && <p className="character-muted">该类别尚无可修改的点数记录。请先在游戏中获得对应称号。</p>}
-      </section>)}
+    {budget && <div className="prestige-layout">
+      <nav className="prestige-categories" aria-label="称号类别">
+        <div className="prestige-category-heading"><span>称号类别</span><span>已取得</span></div>
+        {categories.map(([id, label]) => {
+          const group = progress?.titles.filter(title => title.category_id === id);
+          return <button key={id} data-prestige-category={id} type="button" aria-pressed={category === id}
+            onClick={() => { setCategory(id); setPage(0); }}>
+            <span>{label}</span><span>{group ? `${group.filter(title => title.acquired).length} / ${group.length}` : "—"}</span>
+          </button>;
+        })}
+      </nav>
+      {selected && <section className="prestige-category">
+        <header className="prestige-category-summary">
+          <div><h3>{labels.get(category)}</h3><p>名声阶级 {selected.rank}　·　名声分数 {format(selected.fame)}</p></div>
+          {progress && <span>已取得 {completed} / {rows.length}</span>}
+        </header>
+        <section className="prestige-budget" aria-label="当前类别的恩惠点数">
+          <dl><div><dt>可用恩惠点数</dt><dd>{format(selected.available)}</dd></div>
+            <div><dt>已分配点数</dt><dd>{format(selected.spent)}</dd></div></dl>
+          <button disabled={locked || !selected.editable} onClick={() => open({ mode: "points", snapshot: budget, category: selected })}>修改点数</button>
+        </section>
+        <header className="prestige-list-heading"><h4>称号进度</h4>
+          {!!rows.length && <span>{currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, rows.length)} / {rows.length}</span>}
+        </header>
+        {progressError && <p className="character-muted">暂时无法读取称号进度。可重新读取人物数据。</p>}
+        {!!rows.length && <>
+          <div className="prestige-columns" aria-hidden="true"><span>称号与条件</span><span>完成进度</span><span>取得状态</span><span>操作</span></div>
+          <ul className="prestige-titles">
+            {rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(title => {
+              const count = Math.min(Number(title.count), title.threshold);
+              return <li key={title.id} data-title-id={title.id} className="prestige-title-row">
+                <div className="prestige-title-info"><strong>{title.name}</strong><p>{title.condition}</p></div>
+                <div className="prestige-progress">
+                  <span>{title.editable ? <>{format(count)} <small>/ {format(title.threshold)}</small></>
+                    : count ? "条件达成" : "条件未达成"}</span>
+                  <progress aria-label={title.name} value={count} max={title.threshold} />
+                </div>
+                <span className={`prestige-acquired${title.acquired ? " is-acquired" : ""}`}>{title.acquired ? "已取得" : "未取得"}</span>
+                {title.editable
+                  ? <button className="prestige-edit-title" aria-label={`修改进度：${title.name}`} disabled={locked}
+                    onClick={() => progress && open({ mode: "progress", snapshot: progress, title, category: selected })}>修改进度</button>
+                  : <span className="prestige-edit-title character-muted">事件条件</span>}
+              </li>;
+            })}
+          </ul>
+          {pages > 1 && <div className="prestige-pager" aria-label="称号列表分页">
+            <button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</button>
+            <span>{currentPage + 1} / {pages}</span>
+            <button disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
+          </div>}
+        </>}
+      </section>}
     </div>}
-    {!snapshot && !busy && !pending && !result && <p className="character-empty">进入游戏后读取恩惠点数。</p>}
+    {!budget && !busy && !pending && <p className="character-empty">进入游戏后读取称号与恩惠点数。</p>}
+    {review && <dialog ref={dialog} className="prestige-review" aria-labelledby="prestige-review-title"
+      onCancel={event => { event.preventDefault(); if (!busy) setReview(null); }}>
+      <form onSubmit={event => { event.preventDefault(); void write(); }}>
+        <p className="character-muted">{labels.get(review.category.category_id)}</p>
+        <h3 id="prestige-review-title">{review.mode === "points" ? "修改恩惠点数" : "修改称号进度"}</h3>
+        {review.mode === "progress" && <p>{review.title.name} · {review.title.condition}</p>}
+        <div className="prestige-review-values">
+          <div><span>{review.mode === "points" ? "当前可用点数" : "当前累计值"}</span><strong>{format(BigInt(current))}</strong></div>
+          <label>{review.mode === "points" ? "目标可用点数" : "目标累计值"}
+            <input ref={input} inputMode="numeric" value={draft} onChange={event => setDraft(event.target.value)} />
+          </label>
+        </div>
+        <p className="character-muted">可输入 0–{format(maximum)}</p>
+        {text && !valid && <p role="alert">请输入范围内的整数。</p>}
+        {review.mode === "points" && valid && <>
+          <p>可用点数 {format(Number(current))} → {format(target)}</p>
+          <p>已分配 {format(review.category.spent)}，修改后总点数 {format(review.category.spent + target)}。</p>
+        </>}
+        {review.mode === "progress" && valid && <>
+          <p>显示进度 {format(Math.min(Number(current), maximum))} → {format(target)} / {format(maximum)}</p>
+          {review.snapshot.titles.some(row => row.id !== review.title.id && row.group === review.title.group)
+            && <p>共用同一统计项的称号会同步更新。</p>}
+          {BigInt(target) < BigInt(current) && <p>已取得的称号及奖励会保留。</p>}
+          {!!impact?.attained.length && <p>预计取得 {impact.attained.map(row => row.name).join("、")}</p>}
+          {impact?.changes.map(change => <p key={change.name}>{change.name}名声 +{change.fame}　·　恩惠点数 +{change.points}</p>)}
+        </>}
+        <div className="character-actions">
+          <button type="button" disabled={busy} onClick={() => setReview(null)}>取消</button>
+          <button type="submit" className="primary" disabled={!changed || locked}>确认写入</button>
+        </div>
+      </form>
+    </dialog>}
   </section>;
 }

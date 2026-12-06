@@ -650,6 +650,8 @@ fn require_public(job: &Value) -> Result<(), String> {
         "runtime.character_edit",
         "runtime.prestige_edit",
         "runtime.prestige_recover",
+        "runtime.title_progress_edit",
+        "runtime.title_progress_recover",
         "runtime.player_edit",
         "runtime.player_recover",
         "runtime.equipment_add_prepare",
@@ -703,6 +705,10 @@ fn is_player_operation(method: &str) -> bool {
             | "runtime.prestige_edit"
             | "runtime.prestige_status"
             | "runtime.prestige_recover"
+            | "runtime.title_progress_snapshot"
+            | "runtime.title_progress_edit"
+            | "runtime.title_progress_status"
+            | "runtime.title_progress_recover"
             | "runtime.player_resources"
             | "runtime.player_edit"
             | "runtime.player_status"
@@ -720,6 +726,10 @@ mod prestige_tests {
             "runtime.prestige_edit",
             "runtime.prestige_status",
             "runtime.prestige_recover",
+            "runtime.title_progress_snapshot",
+            "runtime.title_progress_edit",
+            "runtime.title_progress_status",
+            "runtime.title_progress_recover",
             "runtime.player_resources",
             "runtime.player_edit",
             "runtime.player_status",
@@ -738,6 +748,8 @@ mod prestige_tests {
         for method in [
             "runtime.prestige_edit",
             "runtime.prestige_recover",
+            "runtime.title_progress_edit",
+            "runtime.title_progress_recover",
             "runtime.player_edit",
             "runtime.player_recover",
         ] {

@@ -33,6 +33,10 @@ export type PublicOperation =
   | { method: 'runtime.prestige_edit'; params: ProtectedParams<'runtime.prestige_edit'> }
   | { method: 'runtime.prestige_status'; params: ProtectedParams<'runtime.prestige_status'> }
   | { method: 'runtime.prestige_recover'; params: ProtectedParams<'runtime.prestige_recover'> }
+  | { method: 'runtime.title_progress_snapshot'; params: ProtectedParams<'runtime.title_progress_snapshot'> }
+  | { method: 'runtime.title_progress_edit'; params: ProtectedParams<'runtime.title_progress_edit'> }
+  | { method: 'runtime.title_progress_status'; params: ProtectedParams<'runtime.title_progress_status'> }
+  | { method: 'runtime.title_progress_recover'; params: ProtectedParams<'runtime.title_progress_recover'> }
   | { method: 'runtime.player_resources'; params: ProtectedParams<'runtime.player_resources'> }
   | { method: 'runtime.player_edit'; params: ProtectedParams<'runtime.player_edit'> }
   | { method: 'runtime.player_status'; params: ProtectedParams<'runtime.player_status'> }

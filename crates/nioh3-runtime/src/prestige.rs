@@ -64,21 +64,21 @@ fn invalid(detail: &str) -> RuntimeError {
         detail: format!("prestige: {detail}"),
     }
 }
-fn bytes(m: &dyn InventoryMemory, at: u64, n: usize) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn bytes(m: &dyn InventoryMemory, at: u64, n: usize) -> Result<Vec<u8>, RuntimeError> {
     let result = m.read(at, n)?;
     if result.len() != n {
         return Err(invalid("short read"));
     }
     Ok(result)
 }
-fn word(m: &dyn InventoryMemory, at: u64) -> Result<u32, RuntimeError> {
+pub(crate) fn word(m: &dyn InventoryMemory, at: u64) -> Result<u32, RuntimeError> {
     Ok(u32::from_le_bytes(
         bytes(m, at, 4)?
             .try_into()
             .map_err(|_| invalid("short u32"))?,
     ))
 }
-fn ptr(m: &dyn InventoryMemory, at: u64) -> Result<u64, RuntimeError> {
+pub(crate) fn ptr(m: &dyn InventoryMemory, at: u64) -> Result<u64, RuntimeError> {
     let p = u64::from_le_bytes(
         bytes(m, at, 8)?
             .try_into()
@@ -90,7 +90,7 @@ fn ptr(m: &dyn InventoryMemory, at: u64) -> Result<u64, RuntimeError> {
     Ok(p)
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Map {
+pub(crate) struct Map {
     address: u64,
     sentinel: u64,
     buckets: u64,
@@ -98,7 +98,7 @@ struct Map {
     mask: u64,
 }
 impl Map {
-    fn read(m: &dyn InventoryMemory, address: u64, max: u64) -> Result<Self, RuntimeError> {
+    pub(crate) fn read(m: &dyn InventoryMemory, address: u64, max: u64) -> Result<Self, RuntimeError> {
         let sentinel = ptr(m, address + 8)?;
         let buckets = ptr(m, address + 0x18)?;
         let count = u64::from_le_bytes(
@@ -122,7 +122,7 @@ impl Map {
             mask,
         })
     }
-    fn find(&self, m: &dyn InventoryMemory, key: &[u8]) -> Result<Option<u64>, RuntimeError> {
+    pub(crate) fn find(&self, m: &dyn InventoryMemory, key: &[u8]) -> Result<Option<u64>, RuntimeError> {
         let hash = key.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });

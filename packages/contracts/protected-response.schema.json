@@ -1294,7 +1294,9 @@
             "runtime.prestige_edit",
             "runtime.prestige_recover",
             "runtime.player_edit",
-            "runtime.player_recover"
+            "runtime.player_recover",
+            "runtime.title_progress_edit",
+            "runtime.title_progress_recover"
           ]
         },
         "state": {
@@ -1990,7 +1992,13 @@
               "$ref": "#/definitions/PrestigeSnapshot"
             },
             {
+              "$ref": "#/definitions/TitleProgressSnapshot"
+            },
+            {
               "$ref": "#/definitions/PrestigeEdit"
+            },
+            {
+              "$ref": "#/definitions/TitleProgressEdit"
             },
             {
               "$ref": "#/definitions/PlayerResources"
@@ -5333,6 +5341,228 @@
       "required": [
         "player_edit"
       ]
+    },
+    "TitleProgressSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title_progress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "process_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "process_birth": {
+              "type": "string",
+              "pattern": "^[0-9]{1,20}$"
+            },
+            "snapshot_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "ranks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "fame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "points": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  }
+                },
+                "required": [
+                  "level",
+                  "fame",
+                  "points"
+                ]
+              }
+            },
+            "titles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "category_id": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "condition": {
+                    "type": "string"
+                  },
+                  "group": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,20}$"
+                  },
+                  "threshold": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "fame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "editable": {
+                    "type": "boolean"
+                  },
+                  "acquired": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "category_id",
+                  "name",
+                  "condition",
+                  "group",
+                  "count",
+                  "threshold",
+                  "fame",
+                  "editable",
+                  "acquired"
+                ]
+              }
+            }
+          },
+          "required": [
+            "process_id",
+            "process_birth",
+            "snapshot_id",
+            "ranks",
+            "titles"
+          ]
+        }
+      },
+      "required": [
+        "title_progress"
+      ]
+    },
+    "TitleProgressEdit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title_progress_edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operation_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "verified",
+                "rejected",
+                "uncertain",
+                "not_applied",
+                "expired"
+              ]
+            },
+            "title_id": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "before": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,20}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,20}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "acquired": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "operation_id",
+            "state",
+            "title_id",
+            "before",
+            "after",
+            "acquired",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "title_progress_edit"
+      ]
     }
   },
   "oneOf": [
@@ -5529,7 +5759,13 @@
               "$ref": "#/definitions/PrestigeSnapshot"
             },
             {
+              "$ref": "#/definitions/TitleProgressSnapshot"
+            },
+            {
               "$ref": "#/definitions/PrestigeEdit"
+            },
+            {
+              "$ref": "#/definitions/TitleProgressEdit"
             },
             {
               "$ref": "#/definitions/PlayerResources"

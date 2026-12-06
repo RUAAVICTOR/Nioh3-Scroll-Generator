@@ -35,6 +35,7 @@ pub mod jobs;
 pub mod maps;
 pub mod oracle;
 mod prestige;
+mod title_progress;
 mod player_receipts;
 mod player_resources;
 pub mod runtime_app;

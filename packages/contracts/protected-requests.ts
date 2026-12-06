@@ -6614,6 +6614,12 @@ export type ProtectedRequest =
   | {
       protocol: 1;
       id: string;
+      method: "runtime.title_progress_snapshot";
+      params: {};
+    }
+  | {
+      protocol: 1;
+      id: string;
       method: "runtime.prestige_status";
       params: {
         operation_id?: string;
@@ -6622,7 +6628,23 @@ export type ProtectedRequest =
   | {
       protocol: 1;
       id: string;
+      method: "runtime.title_progress_status";
+      params: {
+        operation_id?: string;
+      };
+    }
+  | {
+      protocol: 1;
+      id: string;
       method: "runtime.prestige_recover";
+      params: {
+        operation_id: string;
+      };
+    }
+  | {
+      protocol: 1;
+      id: string;
+      method: "runtime.title_progress_recover";
       params: {
         operation_id: string;
       };
@@ -6639,6 +6661,20 @@ export type ProtectedRequest =
         category_id: 50152 | 19338 | 41583 | 29207 | 60307 | 1486 | 18917 | 50326 | 41813;
         available: number;
         confirmed: true;
+      };
+    }
+  | {
+      protocol: 1;
+      id: string;
+      method: "runtime.title_progress_edit";
+      params: {
+        operation_id: string;
+        process_id: number;
+        process_birth: string;
+        snapshot_id: string;
+        confirmed: true;
+        title_id: number;
+        target: number;
       };
     }
   | {

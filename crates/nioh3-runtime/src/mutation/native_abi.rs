@@ -485,7 +485,7 @@ pub fn build_dispatch_code_with_prefix(
     let mut code: Vec<u8> = Vec::with_capacity(0x300);
     let mut jumps: Vec<usize> = Vec::new();
 
-    if let Some(leaf) = leaf {
+    if leaf.is_some() || !prefix.is_empty() {
         emit_hex(&mut code, "9C 50 51 52 41 50 41 51 41 52 41 53");
         let (stack_size, xmm_offset) = if insertion.is_some() {
             (0x98u32, 0x30u32)
@@ -496,19 +496,21 @@ pub fn build_dispatch_code_with_prefix(
         code.extend_from_slice(&stack_size.to_le_bytes());
         save_xmm(&mut code, 0x7F, xmm_offset);
         code.extend_from_slice(prefix);
-        emit_hex(&mut code, "48 B9");
-        code.extend_from_slice(&argument.to_le_bytes());
-        code.extend_from_slice(&[0x48, 0xB8]);
-        code.extend_from_slice(&leaf.to_le_bytes());
-        match second_argument {
-            Some(value) => {
-                code.extend_from_slice(&[0x48, 0xBA]);
-                code.extend_from_slice(&value.to_le_bytes());
+        if let Some(leaf) = leaf {
+            emit_hex(&mut code, "48 B9");
+            code.extend_from_slice(&argument.to_le_bytes());
+            code.extend_from_slice(&[0x48, 0xB8]);
+            code.extend_from_slice(&leaf.to_le_bytes());
+            match second_argument {
+                Some(value) => {
+                    code.extend_from_slice(&[0x48, 0xBA]);
+                    code.extend_from_slice(&value.to_le_bytes());
+                }
+                None => emit_hex(&mut code, "33 D2"),
             }
-            None => emit_hex(&mut code, "33 D2"),
+            emit_hex(&mut code, "FF D0 48 A3");
+            code.extend_from_slice(&(memory + BUILDER_RESULT_OFFSET).to_le_bytes());
         }
-        emit_hex(&mut code, "FF D0 48 A3");
-        code.extend_from_slice(&(memory + BUILDER_RESULT_OFFSET).to_le_bytes());
         if preserve_rarity5 {
             // `NativeBatchOracle`'s v2.01 raw-R5 header preservation, applied
             // to our returned scratch record before the insertion branch.
