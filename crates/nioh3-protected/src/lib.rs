@@ -34,9 +34,10 @@ pub mod item_kinds;
 pub mod jobs;
 pub mod maps;
 pub mod oracle;
-mod prestige;
+mod pc30001;
 mod player_receipts;
 mod player_resources;
+mod prestige;
 pub mod runtime_app;
 pub mod runtime_backup;
 pub mod save_app;
@@ -44,6 +45,7 @@ pub mod scan;
 #[cfg(feature = "test-fake")]
 pub mod scan_bench_api;
 pub mod scroll_completion;
+mod title_progress;
 
 pub use app::{FinalizePlan, FinalizeStep, JobContext, Role, RoleApplication};
 pub use contract::Contract;
@@ -52,3 +54,7 @@ pub use host::{serve, serve_with_plan, serve_with_plan_and_degraded_poll};
 pub use jobs::ProtectedJobs;
 pub use runtime_app::RuntimeApplication;
 pub use save_app::SaveApplication;
+
+#[cfg(test)]
+#[path = "../../../tools/pc30001_test_input.rs"]
+mod pc30001_test_input;

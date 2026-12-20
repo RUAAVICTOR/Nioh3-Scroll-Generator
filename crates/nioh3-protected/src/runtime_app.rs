@@ -106,6 +106,12 @@ pub struct RuntimeApplication {
     equipment_add: Option<nioh3_runtime::mutation::equipment_add::EquipmentAddition>,
     #[cfg(windows)]
     equipment_add_process: Option<(u32, u64)>,
+    #[cfg(windows)]
+    title_executor: Option<(
+        u32,
+        u64,
+        nioh3_runtime::mutation::native_executor::NativeDebugTransport,
+    )>,
     /// The product tables the offline preview composition reads, loaded once.
     #[cfg(windows)]
     preview: Option<Box<nioh3_data::PreviewResources>>,
@@ -270,12 +276,33 @@ impl RuntimeApplication {
         )
     }
 
+    fn uses_pc30001(&self) -> bool {
+        if let Some(ctx) = self.context.as_ref() {
+            return matches!(
+                ctx,
+                EngineContext::Production(c)
+                    if nioh3_data::is_pc3_supported_version((
+                        c.game_file_version.0,
+                        c.game_file_version.1,
+                        c.game_file_version.2,
+                        c.game_file_version.3,
+                    ))
+            );
+        }
+        match self.context_loader.as_ref().and_then(|l| l.selection) {
+            Some(nioh3_worker::ContextSelection::Production(v)) => {
+                nioh3_data::is_pc3_supported_version((v.0, v.1, v.2, v.3))
+            }
+            Some(_) => false,
+            None => std::env::var_os("NIOH3_PC30001_EXECUTABLE").is_some(),
+        }
+    }
     fn generation_context(&self) -> Result<&EngineContext, HostError> {
         self.context.as_ref().ok_or_else(|| HostError::rejected(
             "Generation resources are not loaded for this operation; prepare it again after selecting a supported game"))
     }
 
-    /// Ordinary completion is a read-only PC 2.02 resource operation. It must
+    /// Ordinary completion is a read-only version-bound resource operation. It must
     /// work with the game closed and must not replace a live target's context.
     fn completion_prediction(&self, params: &Value) -> Result<Value, HostError> {
         if let Some(loader) = &self.context_loader {
@@ -283,7 +310,11 @@ impl RuntimeApplication {
                 loader
                     .selection
                     .unwrap_or(nioh3_worker::engine::ContextSelection::Production(
-                        nioh3_worker::GameFileVersion(2, 0, 2, 0),
+                        if self.uses_pc30001() {
+                            nioh3_worker::GameFileVersion(3, 0, 1, 0)
+                        } else {
+                            nioh3_worker::GameFileVersion(2, 0, 2, 0)
+                        },
                     ));
             let engine = nioh3_worker::engine::Engine::load(
                 &self.data_root,
@@ -321,17 +352,25 @@ impl RuntimeApplication {
             .context_loader
             .as_ref()
             .ok_or_else(HostError::invalid_request)?;
-        let selection = match loader.selection {
-            Some(value) => value,
+        let (selection, actual_version) = match loader.selection {
+            Some(value) => (value, None),
             None => {
                 #[cfg(windows)]
                 {
                     let identity = crate::compatibility::running_identity()?;
                     let version = nioh3_runtime::file_version(&identity.path)
                         .map_err(HostError::from_runtime)?;
-                    let (a, b, c, d) = version.tuple();
-                    nioh3_worker::engine::ContextSelection::Production(
-                        nioh3_worker::GameFileVersion(a, b, c, d),
+                    let actual = version.tuple();
+                    let (a, b, c, d) = if nioh3_data::is_pc3_supported_version(actual) {
+                        (3, 0, 1, 0)
+                    } else {
+                        actual
+                    };
+                    (
+                        nioh3_worker::engine::ContextSelection::Production(
+                            nioh3_worker::GameFileVersion(a, b, c, d),
+                        ),
+                        Some(actual),
                     )
                 }
                 #[cfg(not(windows))]
@@ -360,14 +399,16 @@ impl RuntimeApplication {
         let context = engine.context().clone();
         #[cfg(windows)]
         {
-            self.resource_version = match &context {
+            self.resource_version = actual_version.or_else(|| match &context {
                 EngineContext::Production(c) => {
                     let v = c.game_file_version;
                     Some((v.0, v.1, v.2, v.3))
                 }
                 EngineContext::LegacyTest(_) => Some(nioh3_data::CURRENT_RESOURCE_VERSION),
-            };
+            });
         }
+        #[cfg(not(windows))]
+        let _ = actual_version;
         self.context = Some(context);
         Ok(())
     }
@@ -414,6 +455,8 @@ impl RuntimeApplication {
             equipment_add: None,
             #[cfg(windows)]
             equipment_add_process: None,
+            #[cfg(windows)]
+            title_executor: None,
             #[cfg(windows)]
             preview: None,
             #[cfg(windows)]
@@ -593,9 +636,20 @@ impl RuntimeApplication {
             .get("record_hex")
             .and_then(Value::as_str)
             .ok_or_else(HostError::invalid_request)?;
-        // Malformed edits are refused before any backup is taken.
-        crate::save_app::header_patch(edit)?;
-        crate::save_app::effect_patches(edit)?;
+        // Check against the saved record before checkpointing. Reapply to the
+        // captured live record below so unrelated live changes are retained.
+        let installed = nioh3_runtime::pc30001::is_pc3_version(&approved.version)
+            .then(crate::pc30001::installed)
+            .transpose()?;
+        if let Some(equipment) = installed {
+            let record = crate::save_app::unhex(record_hex)?
+                .try_into()
+                .map_err(|_| HostError::invalid_request())?;
+            crate::save_app::pc30001_edit_scroll(equipment, &record, edit)?;
+        } else {
+            crate::save_app::header_patch(edit)?;
+            crate::save_app::effect_patches(edit)?;
+        }
         let raw = std::fs::read(save_path).map_err(|error| {
             HostError::from_runtime(nioh3_runtime::RuntimeError::Io {
                 path: save_path.to_string(),
@@ -630,9 +684,12 @@ impl RuntimeApplication {
             let record: [u8; 0xE8] = current
                 .try_into()
                 .map_err(|_| "Expected a full scroll record".to_string())?;
-            crate::save_app::scroll_record_edit(&record, edit)
-                .map(|record| record.to_vec())
-                .map_err(|error| error.message)
+            match installed {
+                Some(equipment) => crate::save_app::pc30001_edit_scroll(equipment, &record, edit),
+                None => crate::save_app::scroll_record_edit(&record, edit),
+            }
+            .map(|record| record.to_vec())
+            .map_err(|error| error.message)
         };
         let status = self
             .count_editor_for_game(&approved)
@@ -957,13 +1014,24 @@ mod imp {
         /// The client can choose only `start` and `limit`: the process, the
         /// module, the digest, the profile and the slot domain are fixed here.
         fn inventory_snapshot(&self, params: &Value) -> Result<Value, HostError> {
-            use nioh3_runtime::inventory::{snapshot, InventoryRequest, ProcessInventoryMemory};
+            use nioh3_runtime::inventory::{
+                snapshot_for_version, InventoryRequest, ProcessInventoryMemory,
+            };
 
             // A malformed request must never open a handle.
             let request = InventoryRequest::from_json(params).map_err(HostError::from_runtime)?;
             let process = Self::open_supported_reader()?;
             let memory = ProcessInventoryMemory::new(&process);
-            snapshot(&memory, &request).map_err(HostError::from_runtime)
+            snapshot_for_version(
+                &memory,
+                &request,
+                &nioh3_runtime::file_version(
+                    &process.image_path().map_err(HostError::from_runtime)?,
+                )
+                .map_err(HostError::from_runtime)?
+                .display(),
+            )
+            .map_err(HostError::from_runtime)
         }
 
         /// Admit only the requested capability. Live addition keeps its own
@@ -1092,7 +1160,7 @@ mod imp {
 
         fn prestige_read(&self) -> Result<nioh3_runtime::prestige::Snapshot, HostError> {
             let identity = crate::compatibility::running_identity()?;
-            if !identity.reference() {
+            if !identity.player_editor_supported() {
                 return Err(HostError::coded(
                     "PRESTIGE_UNSUPPORTED",
                     "Prestige points require the exact supported PC v2.02 executable",
@@ -1122,7 +1190,7 @@ mod imp {
                     use nioh3_runtime::mutation::memory::{TargetProcess, WindowsProcess};
                     let opened = (|| {
                         let identity = crate::compatibility::running_identity()?;
-                        if !identity.reference()
+                        if !identity.player_editor_supported()
                             || identity.pid != before.pid
                             || identity.creation_filetime != before.birth
                         {
@@ -1167,39 +1235,172 @@ mod imp {
             )
         }
 
-        fn player_resources_read(&self) -> Result<nioh3_runtime::player_resources::Snapshot, HostError> {
-            let identity=crate::compatibility::running_identity()?;
-            if !identity.reference(){return Err(HostError::coded("PLAYER_RESOURCE_UNSUPPORTED","Player resources require the exact supported PC v2.02 executable"));}
-            let process=Self::open_identity_reader(&identity)?;
-            let memory=nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
+        fn title_progress_read(
+            &self,
+        ) -> Result<nioh3_runtime::title_progress::Snapshot, HostError> {
+            let identity = crate::compatibility::running_identity()?;
+            if !identity.reference() {
+                return Err(HostError::coded(
+                    "TITLE_PROGRESS_UNSUPPORTED",
+                    "Title progress requires the exact PC 2.02 or 3.00.02 executable",
+                ));
+            }
+            let process = Self::open_identity_reader(&identity)?;
+            let memory = nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
+            if identity.version == nioh3_runtime::pc30001::V30002_VERSION {
+                nioh3_runtime::title_progress::snapshot_30002(&memory)
+            } else {
+                nioh3_runtime::title_progress::snapshot(&memory)
+            }
+            .map_err(HostError::from_runtime)
+        }
+
+        fn title_progress_edit(&mut self, params: &Value) -> Result<Value, HostError> {
+            use nioh3_runtime::mutation::native_abi::PC_V202_EQUIPMENT_ADD;
+            use nioh3_runtime::mutation::native_executor::{
+                DispatchMode, LiveAddTransport, ReceiptStore,
+            };
+            if let Some(record) = crate::title_progress::replay(&self.state_root, params)? {
+                return Ok(record);
+            }
+            let approved = self.admit_runtime_feature("live_title_progress")?;
+            if !self.safe_to_shutdown()? {
+                return Err(HostError::rejected(
+                    "Finish the active runtime operation before changing title progress",
+                ));
+            }
+            let before = self.title_progress_read()?;
+            if before.pid != approved.pid || before.birth != approved.creation_filetime {
+                return Err(HostError::rejected("The reviewed process changed"));
+            }
+            let directory = super::native_executor_directory(&self.state_root);
+            let store = ReceiptStore::new(&directory).map_err(HostError::from_runtime)?;
+            let layout = if approved.version == nioh3_runtime::pc30001::V30002_VERSION {
+                nioh3_runtime::mutation::native_abi::PC_V30002_EQUIPMENT_ADD
+            } else {
+                PC_V202_EQUIPMENT_ADD
+            };
+            let mut executor = NativeDebugTransport::new(
+                before.pid,
+                layout,
+                nioh3_runtime::GAME_MODULE_NAME,
+                &directory,
+            )
+            .map_err(HostError::from_runtime)?
+            .with_expected_creation(before.birth);
+            let result = crate::title_progress::execute(
+                &self.state_root,
+                params,
+                &before,
+                |request| executor.dispatch(DispatchMode::TitleProgress, request),
+                |id| {
+                    if !store.exists(id) {
+                        return Ok(None);
+                    }
+                    store.read(id).map(Some).map_err(HostError::from_runtime)
+                },
+            );
+            if !executor.safe_to_shutdown() {
+                self.title_executor = Some((before.pid, before.birth, executor));
+            }
+            result
+        }
+
+        fn title_progress_recover(&self, params: &Value) -> Result<Value, HostError> {
+            use nioh3_runtime::mutation::native_executor::ReceiptStore;
+            let store = ReceiptStore::new(&super::native_executor_directory(&self.state_root))
+                .map_err(HostError::from_runtime)?;
+            crate::title_progress::recover(
+                &self.state_root,
+                params,
+                |id| {
+                    if !store.exists(id) {
+                        return Ok(None);
+                    }
+                    store.read(id).map(Some).map_err(HostError::from_runtime)
+                },
+                |pid, birth| {
+                    nioh3_runtime::process_creation_filetime(pid)
+                        .map(|actual| actual == Some(birth))
+                        .map_err(HostError::from_runtime)
+                },
+                || self.title_progress_read(),
+            )
+        }
+
+        fn player_resources_read(
+            &self,
+        ) -> Result<nioh3_runtime::player_resources::Snapshot, HostError> {
+            let identity = crate::compatibility::running_identity()?;
+            if !identity.player_editor_supported() {
+                return Err(HostError::coded(
+                    "PLAYER_RESOURCE_UNSUPPORTED",
+                    "Player resources require the exact supported PC v2.02 executable",
+                ));
+            }
+            let process = Self::open_identity_reader(&identity)?;
+            let memory = nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
             nioh3_runtime::player_resources::snapshot(&memory).map_err(HostError::from_runtime)
         }
-        fn player_resources_edit(&mut self,params:&Value)->Result<Value,HostError>{
-            if let Some(r)=crate::player_resources::replay(&self.state_root,params)?{return Ok(r);}
+        fn player_resources_edit(&mut self, params: &Value) -> Result<Value, HostError> {
+            if let Some(r) = crate::player_resources::replay(&self.state_root, params)? {
+                return Ok(r);
+            }
             self.admit_runtime_feature("live_player_resources")?;
-            if !self.safe_to_shutdown()?{return Err(HostError::rejected("Finish the active runtime operation before editing player resources"));}
-            crate::player_resources::execute(&self.state_root,params,||self.player_resources_read(),
-                |before,field,clan,value|{
+            if !self.safe_to_shutdown()? {
+                return Err(HostError::rejected(
+                    "Finish the active runtime operation before editing player resources",
+                ));
+            }
+            crate::player_resources::execute(
+                &self.state_root,
+                params,
+                || self.player_resources_read(),
+                |before, field, clan, value| {
                     use nioh3_runtime::character::LiveEditOutcome;
-                    use nioh3_runtime::mutation::memory::{TargetProcess,WindowsProcess};
-                    let opened=(||{
-                        let identity=crate::compatibility::running_identity()?;
-                        if !identity.reference()||identity.pid!=before.pid||identity.creation_filetime!=before.birth{
+                    use nioh3_runtime::mutation::memory::{TargetProcess, WindowsProcess};
+                    let opened = (|| {
+                        let identity = crate::compatibility::running_identity()?;
+                        if !identity.player_editor_supported()
+                            || identity.pid != before.pid
+                            || identity.creation_filetime != before.birth
+                        {
                             return Err(HostError::rejected("The reviewed process changed"));
                         }
-                        let process=Self::open_identity_reader(&identity)?;
-                        let writer=WindowsProcess::open_field_write(before.pid).map_err(HostError::from_runtime)?;
-                        Ok((process,writer))
+                        let process = Self::open_identity_reader(&identity)?;
+                        let writer = WindowsProcess::open_field_write(before.pid)
+                            .map_err(HostError::from_runtime)?;
+                        Ok((process, writer))
                     })();
-                    let (process,mut writer)=match opened{Ok(p)=>p,Err(e)=>return LiveEditOutcome::Rejected(e.message)};
-                    let memory=nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
-                    let result=nioh3_runtime::player_resources::apply(&memory,&mut writer,before,field,clan,value);
-                    writer.close();result
-                })
+                    let (process, mut writer) = match opened {
+                        Ok(p) => p,
+                        Err(e) => return LiveEditOutcome::Rejected(e.message),
+                    };
+                    let memory = nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
+                    let result = nioh3_runtime::player_resources::apply(
+                        &memory,
+                        &mut writer,
+                        before,
+                        field,
+                        clan,
+                        value,
+                    );
+                    writer.close();
+                    result
+                },
+            )
         }
-        fn player_resources_recover(&self,params:&Value)->Result<Value,HostError>{
-            crate::player_resources::recover(&self.state_root,params,||self.player_resources_read(),
-                |pid,birth|nioh3_runtime::process_creation_filetime(pid).map(|actual|actual!=Some(birth)).map_err(HostError::from_runtime))
+        fn player_resources_recover(&self, params: &Value) -> Result<Value, HostError> {
+            crate::player_resources::recover(
+                &self.state_root,
+                params,
+                || self.player_resources_read(),
+                |pid, birth| {
+                    nioh3_runtime::process_creation_filetime(pid)
+                        .map(|actual| actual != Some(birth))
+                        .map_err(HostError::from_runtime)
+                },
+            )
         }
 
         /// `runtime.character_snapshot`: the loaded character's currencies and
@@ -1221,6 +1422,9 @@ mod imp {
             for (currency, value) in &read.currencies {
                 currencies.insert(currency.label().to_string(), json!(value));
             }
+            let pc = nioh3_runtime::pc30001::is_pc3_version(&executable.version)
+                .then(crate::pc30001::installed)
+                .transpose()?;
             let mut equipment = Vec::new();
             for slot_index in 0..nioh3_runtime::character::EQUIPMENT_SLOTS {
                 let Some(record) = read.record(slot_index) else {
@@ -1231,10 +1435,17 @@ mod imp {
                 }
                 let fields = nioh3_save::character::equipment_fields(record)
                     .map_err(HostError::from_save)?;
-                let class = crate::item_kinds::type_class(&self.data_root, fields.item_id);
-                let mut row = crate::save_app::equipment_json(slot_index, &fields, class);
+                let class = match pc {
+                    Some(e) => crate::item_kinds::installed_class(e, fields.item_id),
+                    None => crate::item_kinds::type_class(&self.data_root, fields.item_id),
+                };
+                let mut row =
+                    crate::save_app::equipment_json_for(slot_index, &fields, class, pc.is_some());
                 row["record_sha256"] = json!(format!("{:x}", Sha256::digest(record)));
-                row["audit"] = crate::equipment_rules::audit_json(&self.data_root, record);
+                row["audit"] = match pc {
+                    Some(e) => e.audit(record, false),
+                    None => crate::equipment_rules::audit_json(&self.data_root, record),
+                };
                 row["hell"] = json!(record.get(0x1A).is_some_and(|flags| flags & 0x10 != 0));
                 equipment.push(row);
             }
@@ -1254,13 +1465,18 @@ mod imp {
                                     },
                                     slot_index,
                                     record,
+                                    &self.data_root,
+                                    pc,
                                 ));
                             }
                         }
                     }
                     Value::Array(items)
                 }
-                Err(_) => Value::Null,
+                Err(reason) => {
+                    eprintln!("live character items layout check failed: {reason}");
+                    Value::Null
+                }
             };
             Ok(json!({
                 "source": "runtime",
@@ -1278,7 +1494,7 @@ mod imp {
         /// cursor, read-only, so the editor can follow the player's selection.
         fn menu_selection(&self) -> Result<Value, HostError> {
             use nioh3_runtime::character::{
-                read_menu_selection, ClosedMenuReason, MenuSelection, CHARACTER_GAME_VERSION,
+                character_layout, read_menu_selection_with_layout, ClosedMenuReason, MenuSelection,
                 DETAIL_READ_SITE_RVA, INVENTORY_MENU_RVA, INVENTORY_MENU_VTABLE_RVA,
                 MENU_CLOSED_FLAG_OFFSET, MENU_OPEN_FLAG_OFFSET,
             };
@@ -1292,15 +1508,15 @@ mod imp {
             )
             .map_err(HostError::from_runtime)?
             .display();
-            if game_file_version != CHARACTER_GAME_VERSION {
-                return Err(HostError::from_runtime(
-                    nioh3_runtime::RuntimeError::UnsupportedGameVersion {
-                        display: game_file_version,
-                    },
-                ));
-            }
+            let layout = character_layout(&game_file_version).ok_or_else(|| {
+                HostError::from_runtime(nioh3_runtime::RuntimeError::UnsupportedGameVersion {
+                    display: game_file_version.clone(),
+                })
+            })?;
+            let pc3 = nioh3_runtime::pc30001::Pc3Build::from_version(&game_file_version);
             let memory = ProcessInventoryMemory::new(&process);
-            let selection = read_menu_selection(&memory).map_err(HostError::from_runtime)?;
+            let selection = read_menu_selection_with_layout(&memory, layout)
+                .map_err(HostError::from_runtime)?;
             let process_id = memory.process().pid;
             Ok(match selection {
                 MenuSelection::Closed { reason } => {
@@ -1317,11 +1533,15 @@ mod imp {
                     json!({
                         "process_id": process_id, "menu_open": false,
                         "diagnostics": {
-                            "game_file_version": game_file_version, "menu_profile": "pc_v2_02",
-                            "detail_signature_rva": DETAIL_READ_SITE_RVA, "detail_signature_verified": true,
-                            "player_roots_verified": true, "menu_pointer_rva": INVENTORY_MENU_RVA,
-                            "menu_vtable_rva": INVENTORY_MENU_VTABLE_RVA,
-                            "closed_flag_offset": MENU_CLOSED_FLAG_OFFSET, "open_flag_offset": MENU_OPEN_FLAG_OFFSET,
+                            "game_file_version": game_file_version,
+                            "menu_profile": pc3.map_or("pc_v2_02", |b| b.profile_id()),
+                            "detail_signature_rva": pc3.map_or(DETAIL_READ_SITE_RVA, |b| b.menu_detail_read()),
+                            "detail_signature_verified": true,
+                            "player_roots_verified": true,
+                            "menu_pointer_rva": pc3.map_or(INVENTORY_MENU_RVA, |b| b.menu_registry()),
+                            "menu_vtable_rva": pc3.map_or(INVENTORY_MENU_VTABLE_RVA, |b| b.menu_vtable()),
+                            "closed_flag_offset": if pc3.is_some() { 28 } else { MENU_CLOSED_FLAG_OFFSET },
+                            "open_flag_offset": if pc3.is_some() { 29 } else { MENU_OPEN_FLAG_OFFSET },
                             "expected_closed_flag": 0, "expected_open_flag": 1,
                             "observation": observation,
                         },
@@ -1385,6 +1605,7 @@ mod imp {
                 LiveCurrency, LiveEdit, LiveEditOutcome, LiveItemContainer,
             };
             use nioh3_runtime::inventory::ProcessInventoryMemory;
+            use nioh3_save::character::ItemContainer;
 
             if !self.safe_to_shutdown()? {
                 return Err(HostError::rejected(
@@ -1452,11 +1673,19 @@ mod imp {
                         .ok_or_else(HostError::invalid_request)?,
                 )
                 .map_err(|_| HostError::invalid_request())?;
-                crate::equipment_rules::fill_effect_markers(&self.data_root, &mut patch);
                 let original = read
                     .record(slot_index)
                     .ok_or_else(HostError::invalid_request)?
                     .to_vec();
+                if nioh3_runtime::pc30001::is_pc3_version(&executable.version) {
+                    crate::pc30001::installed()?.patch(&original, &mut patch)?;
+                } else {
+                    crate::equipment_rules::fill_effect_markers_for_record(
+                        &self.data_root,
+                        &original,
+                        &mut patch,
+                    );
+                }
                 if !format!("{:x}", Sha256::digest(&original)).eq_ignore_ascii_case(reviewed_sha) {
                     return Err(HostError::rejected(
                         "The equipment changed in game since it was read; reload and try again",
@@ -1471,10 +1700,19 @@ mod imp {
                     .map_err(HostError::from_save)?;
                 let after = nioh3_save::character::equipment_fields(&replacement)
                     .map_err(HostError::from_save)?;
+                let is_pc3 = nioh3_runtime::pc30001::is_pc3_version(&executable.version);
+                let mut reviewed =
+                    crate::save_app::equipment_json_for(slot_index, &after, None, is_pc3);
+                if is_pc3 {
+                    let installed = crate::pc30001::installed()?;
+                    reviewed["type_class"] =
+                        json!(crate::item_kinds::installed_class(installed, after.item_id));
+                    reviewed["audit"] = installed.audit(&replacement, false);
+                }
                 equipment_changes.push(json!({
                     "slot_index": slot_index,
-                    "before": crate::save_app::equipment_json(slot_index, &before, None),
-                    "after": crate::save_app::equipment_json(slot_index, &after, None),
+                    "before": crate::save_app::equipment_json_for(slot_index, &before, None, is_pc3),
+                    "after": reviewed,
                 }));
                 edits.push(LiveEdit::Equipment {
                     slot_index,
@@ -1523,7 +1761,12 @@ mod imp {
                     .map_err(HostError::from_save)?;
                 removed.push(json!({
                     "slot_index": slot_index,
-                    "before": crate::save_app::equipment_json(slot_index, &before, None),
+                    "before": crate::save_app::equipment_json_for(
+                        slot_index,
+                        &before,
+                        None,
+                        nioh3_runtime::pc30001::is_pc3_version(&executable.version),
+                    ),
                 }));
                 edits.push(LiveEdit::Equipment {
                     slot_index,
@@ -1569,8 +1812,23 @@ mod imp {
                         "The item changed in game since it was read; reload and try again",
                     ));
                 }
-                let replacement = nioh3_save::character::patch_item_quantity(&original, quantity)
-                    .map_err(HostError::from_save)?;
+                let item_container = match container {
+                    LiveItemContainer::Held => ItemContainer::Held,
+                    LiveItemContainer::Storage => ItemContainer::Storage,
+                };
+                let installed = (item_container == ItemContainer::Held
+                    && nioh3_runtime::pc30001::is_pc3_version(&executable.version))
+                .then(crate::pc30001::installed)
+                .transpose()?;
+                let bounds = crate::item_kinds::quantity_bounds(
+                    &self.data_root,
+                    installed,
+                    item_container,
+                    &original,
+                );
+                let replacement =
+                    nioh3_save::character::patch_item_quantity(&original, quantity, bounds)
+                        .map_err(HostError::from_save)?;
                 if replacement == original {
                     continue;
                 }
@@ -1653,6 +1911,18 @@ mod imp {
                 None => self.host.status(),
             };
             let mut value = status.to_json();
+            if self.title_executor.as_ref().is_some_and(|(pid, birth, _)| {
+                nioh3_runtime::process_creation_filetime(*pid)
+                    .is_ok_and(|actual| actual != Some(*birth))
+            }) {
+                self.title_executor = None;
+            }
+            if self.title_executor.is_some() {
+                value["safe_to_shutdown"] = Value::Bool(false);
+                value["pending_remote_calls"] =
+                    json!(value["pending_remote_calls"].as_u64().unwrap_or(0) + 1);
+                value["error"] = json!("Title progress dispatch still owns the game process");
+            }
             if let Some(application) = self.equipment_add.as_mut() {
                 if !application.safe_to_shutdown() {
                     value["safe_to_shutdown"] = Value::Bool(false);
@@ -1724,6 +1994,16 @@ mod imp {
             Ok(status.to_json())
         }
 
+        pub(crate) fn capacity_selector(profile: &Value) -> Result<u8, HostError> {
+            match profile.get("revision") {
+                None => Ok(2),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| matches!(n, 1 | 2))
+                    .map(|n| n as u8)
+                    .ok_or_else(HostError::invalid_request),
+            }
+        }
         /// The shipped session list for one `runtime.start_override` profile.
         ///
         /// The auxiliary session is created when the profile changes any
@@ -1789,7 +2069,31 @@ mod imp {
 
             let mut sessions = Vec::new();
             if !enemy_keys.is_empty() || special_rule_keys.is_some() || terrain_value.is_some() {
-                let roles = self.roster_roles()?;
+                let installed;
+                let roles =
+                    if nioh3_runtime::pc30001::is_pc3_display(&runtime_profile.display_version) {
+                        let r = &crate::pc30001::installed()?.r;
+                        let mut map = BTreeMap::new();
+                        for row in r
+                            .roster_original
+                            .rows()
+                            .iter()
+                            .chain(r.roster_expanded.rows())
+                        {
+                            let key = crate::pc30001::long(row, 4);
+                            if key != 0
+                                && map
+                                    .insert(key, row[21])
+                                    .is_some_and(|prior| prior != row[21])
+                            {
+                                return Err(HostError::rejected("Ambiguous enemy role"));
+                            }
+                        }
+                        installed = map;
+                        &installed
+                    } else {
+                        self.roster_roles()?
+                    };
                 let mut groups = Vec::with_capacity(enemy_keys.len());
                 for key in &enemy_keys {
                     let role = roles.get(key).copied().ok_or_else(|| {
@@ -1819,12 +2123,23 @@ mod imp {
             }
             if let Some(capacity) = challenge_capacity {
                 sessions.push(
-                    OverrideSession::challenge(
-                        ChallengeOverrideProfile { seed, capacity },
-                        pid,
-                        runtime_profile,
-                        WindowsSessionMemory,
-                    )
+                    if nioh3_runtime::pc30001::is_pc3_display(&runtime_profile.display_version) {
+                        let selector = Self::capacity_selector(profile)?;
+                        OverrideSession::challenge_with_selector(
+                            ChallengeOverrideProfile { seed, capacity },
+                            selector,
+                            pid,
+                            runtime_profile,
+                            WindowsSessionMemory,
+                        )
+                    } else {
+                        OverrideSession::challenge(
+                            ChallengeOverrideProfile { seed, capacity },
+                            pid,
+                            runtime_profile,
+                            WindowsSessionMemory,
+                        )
+                    }
                     .map_err(HostError::from_runtime)?,
                 );
             }
@@ -1952,6 +2267,17 @@ mod imp {
                 .ok_or_else(|| HostError::rejected("live-add application unavailable"))
         }
 
+        pub(crate) fn equipment_abi(
+            version: &str,
+        ) -> Result<nioh3_runtime::mutation::native_abi::EquipmentAbi, HostError> {
+            use nioh3_runtime::mutation::native_abi::EquipmentAbi;
+            match version {
+                "3.0.1.0" => Ok(EquipmentAbi::Pc30001),
+                "3.0.2.0" => Ok(EquipmentAbi::Pc30002),
+                "2.0.2.0" => Ok(EquipmentAbi::Pc202),
+                _ => Err(HostError::rejected("Unsupported equipment ABI")),
+            }
+        }
         fn equipment_application(
             &mut self,
             operation: Option<&str>,
@@ -1994,7 +2320,29 @@ mod imp {
                         "Equipment native owner is still retained",
                     ));
                 }
-                let application = EquipmentAddition::new(pid, &self.state_root)
+                let abi = if let Some(identity) = approved {
+                    Self::equipment_abi(&identity.version)?
+                } else if let Some(reader) = Self::open_supported_reader()
+                    .ok()
+                    .filter(|r| r.identity().pid == pid)
+                {
+                    Self::equipment_abi(
+                        &nioh3_runtime::file_version(
+                            &reader.image_path().map_err(HostError::from_runtime)?,
+                        )
+                        .map_err(HostError::from_runtime)?
+                        .display(),
+                    )?
+                } else {
+                    // Receipt-only operations remain accessible after process exit.
+                    // Every new prepare/execute still requires a reviewed live identity.
+                    Self::equipment_abi(if self.uses_pc30001() {
+                        nioh3_runtime::pc30001::V30002_VERSION
+                    } else {
+                        "2.0.2.0"
+                    })?
+                };
+                let application = EquipmentAddition::new_for_abi(pid, &self.state_root, abi)
                     .map_err(HostError::from_runtime)?
                     .with_compatible_executable();
                 self.equipment_add = Some(match approved {
@@ -2010,7 +2358,10 @@ mod imp {
                 .ok_or_else(|| HostError::rejected("Equipment addition unavailable"))
         }
 
-        fn equipment_add_result(&self, mut state: Value) -> Result<Value, HostError> {
+        pub(super) fn equipment_add_result(
+            mut state: Value,
+            include_enhanced_skill: bool,
+        ) -> Result<Value, HostError> {
             let raw = state
                 .get("preview_record_hex")
                 .and_then(Value::as_str)
@@ -2029,12 +2380,16 @@ mod imp {
                 })
                 .transpose()?;
             state["preview"] = if let Some(record) = raw {
-                let fields = nioh3_save::character::equipment_fields(&record)
+                let mut fields = nioh3_save::character::equipment_fields(&record)
                     .map_err(HostError::from_save)?;
-                crate::save_app::equipment_json(
+                // The builder output has no equipment-set membership. Only
+                // the committed slot's tail is an owned-record worn marker.
+                fields.worn = false;
+                crate::save_app::equipment_json_for(
                     state["slot_index"].as_u64().unwrap_or(0) as usize,
                     &fields,
                     None,
+                    include_enhanced_skill,
                 )
             } else {
                 Value::Null
@@ -2610,18 +2965,52 @@ mod imp {
                 return self.character_snapshot();
             }
             if method == "runtime.prestige_snapshot" {
+                let identity = crate::compatibility::running_identity()?;
+                if identity.version == nioh3_runtime::pc30001::V30002_VERSION
+                    && identity.reference()
+                {
+                    let process = Self::open_identity_reader(&identity)?;
+                    let memory = nioh3_runtime::inventory::ProcessInventoryMemory::new(&process);
+                    return nioh3_runtime::prestige::inspect_30002(&memory)
+                        .map_err(HostError::from_runtime);
+                }
                 return self.prestige_read().map(|snapshot| snapshot.json());
             }
             if method == "runtime.prestige_status" {
                 return crate::prestige::status(&self.state_root, params);
             }
-            if method == "runtime.player_resources" {return self.player_resources_read().map(|s|s.json());}
-            if method == "runtime.player_status" {return crate::player_resources::status(&self.state_root,params);}
+            if method == "runtime.title_progress_snapshot" {
+                return self.title_progress_read().map(|snapshot| snapshot.json());
+            }
+            if method == "runtime.title_progress_status" {
+                return crate::title_progress::status(&self.state_root, params);
+            }
+            if method == "runtime.player_resources" {
+                return self.player_resources_read().map(|s| s.json());
+            }
+            if method == "runtime.player_status" {
+                return crate::player_resources::status(&self.state_root, params);
+            }
             if method == "runtime.menu_selection" {
                 return self.menu_selection();
             }
             if method == "runtime.reset_live_add_lock" {
                 return self.reset_live_add_lock();
+            }
+            if self.uses_pc30001()
+                && matches!(
+                    method,
+                    "runtime.equipment_rules"
+                        | "runtime.effect_values"
+                        | "runtime.equipment_seeds"
+                        | "runtime.equipment_grace_seeds"
+                )
+            {
+                return crate::pc30001::query(
+                    &self.data_root,
+                    method.trim_start_matches("runtime."),
+                    params,
+                );
             }
             if method == "runtime.equipment_rules" {
                 return crate::equipment_rules::equipment_rules_json(&self.data_root, params);
@@ -2631,6 +3020,9 @@ mod imp {
             }
             if method == "runtime.equipment_seeds" {
                 return crate::equipment_seeds::equipment_seeds_json(&self.data_root, params);
+            }
+            if method == "runtime.equipment_grace_seeds" {
+                return crate::equipment_seeds::equipment_grace_seeds_json(&self.data_root, params);
             }
             if method == "runtime.scroll_completion_predict" {
                 return self.completion_prediction(params);
@@ -2658,6 +3050,8 @@ mod imp {
                 "character_edit" => self.character_edit(&params),
                 "prestige_edit" => self.prestige_edit(&params),
                 "prestige_recover" => self.prestige_recover(&params),
+                "title_progress_edit" => self.title_progress_edit(&params),
+                "title_progress_recover" => self.title_progress_recover(&params),
                 "player_edit" => self.player_resources_edit(&params),
                 "player_recover" => self.player_resources_recover(&params),
                 "stop_override" => self.stop_override(),
@@ -2721,8 +3115,15 @@ mod imp {
                         .and_then(Value::as_u64)
                         .ok_or_else(HostError::invalid_request)?
                         as u16;
-                    let rules = crate::equipment_rules::rules(&self.data_root)
-                        .ok_or_else(|| HostError::rejected("Equipment tables unavailable"))?;
+                    let rules = if nioh3_runtime::pc30001::is_pc3_version(&approved.version) {
+                        crate::pc30001::validate(&params)?;
+                        let e = crate::pc30001::installed()?;
+                        e.check_hell(item_id, 0, false, 0, 0)?;
+                        e.rules()
+                    } else {
+                        crate::equipment_rules::rules(&self.data_root)
+                            .ok_or_else(|| HostError::rejected("Equipment tables unavailable"))?
+                    };
                     if rules.item(item_id).is_none() {
                         return Err(HostError::rejected(
                             "Select equipment from the current game's item table",
@@ -2752,7 +3153,10 @@ mod imp {
                         .equipment_application(None, Some(&approved))?
                         .prepare(&id, &params)
                         .map_err(HostError::from_runtime)?;
-                    self.equipment_add_result(result)
+                    Self::equipment_add_result(
+                        result,
+                        nioh3_runtime::pc30001::is_pc3_version(&approved.version),
+                    )
                 }
                 "equipment_add_execute" => {
                     let approved = self.admit_runtime_feature("live_equipment_add")?;
@@ -2767,12 +3171,16 @@ mod imp {
                         .equipment_application(Some(&id), Some(&approved))?
                         .execute(&id, &digest)
                         .map_err(HostError::from_runtime)?;
-                    self.equipment_add_result(result)
+                    Self::equipment_add_result(
+                        result,
+                        nioh3_runtime::pc30001::is_pc3_version(&approved.version),
+                    )
                 }
                 "equipment_add_status" | "equipment_add_recover" | "equipment_add_cancel" => {
                     let id = param_str(&params, "operation_id")?;
+                    let is_pc3 = crate::pc30001::installed().is_ok();
                     if let Some(state)=nioh3_runtime::mutation::equipment_add::EquipmentAddition::unregistered_status(&self.state_root,&id).map_err(HostError::from_runtime)? {
-                        return self.equipment_add_result(state);
+                        return Self::equipment_add_result(state, is_pc3);
                     }
                     let application = self.equipment_application(Some(&id), None)?;
                     let result = match operation {
@@ -2781,7 +3189,7 @@ mod imp {
                         _ => application.status(&id),
                     }
                     .map_err(HostError::from_runtime)?;
-                    self.equipment_add_result(result)
+                    Self::equipment_add_result(result, is_pc3)
                 }
                 "live_add_prepare" => {
                     let approved = self.admit_runtime_feature("live_scroll_add")?;
@@ -3021,8 +3429,18 @@ mod imp {
             if method == "runtime.prestige_snapshot" {
                 return Self::unsupported();
             }
-            if method == "runtime.player_resources" {return Self::unsupported();}
-            if method == "runtime.player_status" {return crate::player_resources::status(&self.state_root,params);}
+            if method == "runtime.title_progress_snapshot" {
+                return Self::unsupported();
+            }
+            if method == "runtime.title_progress_status" {
+                return crate::title_progress::status(&self.state_root, params);
+            }
+            if method == "runtime.player_resources" {
+                return Self::unsupported();
+            }
+            if method == "runtime.player_status" {
+                return crate::player_resources::status(&self.state_root, params);
+            }
             if method == "runtime.status" {
                 return self.status();
             }
@@ -3038,6 +3456,21 @@ mod imp {
             if method == "runtime.reset_live_add_lock" {
                 return self.reset_live_add_lock();
             }
+            if self.uses_pc30001()
+                && matches!(
+                    method,
+                    "runtime.equipment_rules"
+                        | "runtime.effect_values"
+                        | "runtime.equipment_seeds"
+                        | "runtime.equipment_grace_seeds"
+                )
+            {
+                return crate::pc30001::query(
+                    &self.data_root,
+                    method.trim_start_matches("runtime."),
+                    params,
+                );
+            }
             if method == "runtime.equipment_rules" {
                 return crate::equipment_rules::equipment_rules_json(&self.data_root, params);
             }
@@ -3046,6 +3479,9 @@ mod imp {
             }
             if method == "runtime.equipment_seeds" {
                 return crate::equipment_seeds::equipment_seeds_json(&self.data_root, params);
+            }
+            if method == "runtime.equipment_grace_seeds" {
+                return crate::equipment_seeds::equipment_grace_seeds_json(&self.data_root, params);
             }
             if method == "runtime.scroll_completion_predict" {
                 return self.completion_prediction(params);
@@ -3099,6 +3535,8 @@ mod imp {
                 | "inventory_snapshot"
                 | "prestige_edit"
                 | "prestige_recover"
+                | "title_progress_edit"
+                | "title_progress_recover"
                 | "player_edit"
                 | "player_recover"
                 | "character_edit" => Self::unsupported(),
@@ -3148,7 +3586,72 @@ mod live_add_selection_tests {
     }
 
     #[test]
+    fn equipment_add_preview_and_committed_slot_are_unworn() {
+        use nioh3_save::character::{
+            equipment_fields, EQUIPMENT_NOT_WORN, EQUIPMENT_RECORD_BYTES, EQUIPMENT_SET_OFFSETS,
+        };
+        use serde_json::json;
+
+        let mut builder_output = [0; EQUIPMENT_RECORD_BYTES];
+        builder_output[..2].copy_from_slice(&37792u16.to_le_bytes());
+        // Both zero words would indicate worn if these bytes came from a held slot.
+        assert!(equipment_fields(&builder_output).unwrap().worn);
+        let preview_hex: String = builder_output.iter().map(|b| format!("{b:02x}")).collect();
+        for state in ["prepared", "verified"] {
+            let response = RuntimeApplication::equipment_add_result(
+                json!({
+                    "state": state, "preview_record_hex": preview_hex, "slot_index": 452,
+                }),
+                false,
+            )
+            .unwrap();
+            assert_eq!(response["equipment_add"]["preview"]["worn"], false);
+        }
+
+        let mut committed_slot = builder_output;
+        for offset in EQUIPMENT_SET_OFFSETS {
+            committed_slot[offset..offset + 4].copy_from_slice(&EQUIPMENT_NOT_WORN.to_le_bytes());
+        }
+        let fields = equipment_fields(&committed_slot).unwrap();
+        assert_eq!(
+            crate::save_app::equipment_json_for(452, &fields, None, false)["worn"],
+            false
+        );
+    }
+
+    #[test]
     fn the_host_selects_one_live_add_binding_per_exact_version() {
+        use nioh3_runtime::mutation::native_abi::{
+            EquipmentAbi, PC_V30001_LIVE_ADD, PC_V30002_LIVE_ADD,
+        };
+        let (pc, display) = select(FileVersion::new(3, 0, 1, 0));
+        assert_eq!(*pc, PC_V30001_LIVE_ADD);
+        assert_eq!(display, nioh3_runtime::pc30001::DISPLAY);
+        let (pc2, display2) = select(FileVersion::new(3, 0, 2, 0));
+        assert_eq!(*pc2, PC_V30002_LIVE_ADD);
+        assert_eq!(display2, nioh3_runtime::pc30001::V30002_DISPLAY);
+        assert_eq!(
+            RuntimeApplication::equipment_abi("3.0.1.0").unwrap(),
+            EquipmentAbi::Pc30001
+        );
+        assert_eq!(
+            RuntimeApplication::equipment_abi("3.0.2.0").unwrap(),
+            EquipmentAbi::Pc30002
+        );
+        assert_eq!(
+            RuntimeApplication::capacity_selector(&serde_json::json!({})).unwrap(),
+            2
+        );
+        assert_eq!(
+            RuntimeApplication::capacity_selector(&serde_json::json!({"revision":1})).unwrap(),
+            1
+        );
+        assert!(RuntimeApplication::capacity_selector(&serde_json::json!({"revision":3})).is_err());
+        let profile_root = super::profile_dir_for(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"),
+        );
+        assert!(profile_root.join("pc_v3_00_01.json").is_file());
+        assert!(profile_root.join("pc_v3_00_02.json").is_file());
         let (layout, display) = select(FileVersion::new(2, 0, 1, 0));
         assert_eq!(layout.profile_id, "pc-v2.01-live-add-r1");
         assert_eq!(display, "PC v2.01");
@@ -3202,7 +3705,6 @@ mod profile_dir_tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("nioh3_scroll_editor")
             .join("data")
     }
 
@@ -3212,6 +3714,8 @@ mod profile_dir_tests {
         let profile_dir = profile_dir_for(&data_root);
         assert_eq!(profile_dir, data_root.join("game_versions"));
         assert!(profile_dir.join("pc_v2_02.json").is_file());
+        assert!(profile_dir.join("pc_v3_00_01.json").is_file());
+        assert!(profile_dir.join("pc_v3_00_02.json").is_file());
         // A root that already names the profile directory is used unchanged.
         assert_eq!(profile_dir_for(&profile_dir), profile_dir);
     }

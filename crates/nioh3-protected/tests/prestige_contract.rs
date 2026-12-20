@@ -78,8 +78,42 @@ fn production_receipt_route_needs_no_game_or_generation_resources() {
     assert!(
         contract.response_valid(&json!({"protocol":1,"id":"receipt","ok":true,"result":result}))
     );
+    let title = runtime
+        .direct("runtime.title_progress_status", &json!({}))
+        .unwrap();
+    assert_eq!(
+        title["title_progress_edit"]["operation_id"],
+        serde_json::Value::Null
+    );
+    assert!(contract.response_valid(&json!({"protocol":1,"id":"title","ok":true,"result":title})));
     drop(runtime);
     if state.parent() == Some(std::env::temp_dir().as_path()) {
         std::fs::remove_dir_all(state).unwrap();
     }
+}
+
+#[test]
+fn title_progress_contract_rejects_raw_memory_and_unconfirmed_edits() {
+    let contract = Contract::load(&root().join("packages/contracts")).unwrap();
+    let request = json!({"protocol":1,"id":"title","method":"runtime.title_progress_edit","params":{
+        "operation_id":"11111111-1111-4111-8111-111111111111","process_id":42,"process_birth":"77",
+        "snapshot_id":"a".repeat(64),"title_id":2829,"target":50,"confirmed":true}});
+    assert!(contract.request_valid(&request));
+    for (key, value) in [
+        ("target", json!(-1)),
+        ("confirmed", json!(false)),
+        ("address", json!(123)),
+        ("key", json!(6953)),
+    ] {
+        let mut invalid = request.clone();
+        invalid["params"][key] = value;
+        assert!(!contract.request_valid(&invalid));
+    }
+    let response = json!({"protocol":1,"id":"title","ok":true,"result":{"title_progress":{
+        "process_id":42,"process_birth":"77","snapshot_id":"a".repeat(64),
+        "ranks":[{"level":0,"fame":0,"points":0}],
+        "titles":[{"id":2829,"category_id":29207,"name":"狩猎饿鬼者","condition":"打倒了一定以上数量的饿鬼。",
+            "group":"2:6953","count":"37","threshold":50,"fame":17,"editable":true,"acquired":false}]
+    }}});
+    assert!(contract.response_valid(&response));
 }

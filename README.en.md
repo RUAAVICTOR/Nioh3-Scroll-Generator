@@ -21,7 +21,12 @@ WebView2 Runtime, normally already present on Windows.
 
 ## What you can do
 
-The unpublished development source adds a top-level **Player Editor** for the
+The development **Player Editor** includes title progress on PC 2.02 and
+3.00.02. All 477 titles on PC 3.00.02 include Simplified Chinese names and conditions. Event conditions
+are read-only. One ordinary counter increment was verified on PC 3.00.02.
+Defeat-counter edits, rewards and persistence still need validation.
+
+The following additional Player Editor features require the
 exact supported PC v2.02 build: nine categories of prestige points, Amrita stored
 in Silabar Ingot, spendable Glory, per-clan rank and Soul Fragments. Each edit
 shows current and target values for review, requires confirmation and reads back

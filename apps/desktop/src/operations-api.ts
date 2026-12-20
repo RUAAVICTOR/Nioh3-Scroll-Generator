@@ -33,6 +33,10 @@ export type PublicOperation =
   | { method: 'runtime.prestige_edit'; params: ProtectedParams<'runtime.prestige_edit'> }
   | { method: 'runtime.prestige_status'; params: ProtectedParams<'runtime.prestige_status'> }
   | { method: 'runtime.prestige_recover'; params: ProtectedParams<'runtime.prestige_recover'> }
+  | { method: 'runtime.title_progress_snapshot'; params: ProtectedParams<'runtime.title_progress_snapshot'> }
+  | { method: 'runtime.title_progress_edit'; params: ProtectedParams<'runtime.title_progress_edit'> }
+  | { method: 'runtime.title_progress_status'; params: ProtectedParams<'runtime.title_progress_status'> }
+  | { method: 'runtime.title_progress_recover'; params: ProtectedParams<'runtime.title_progress_recover'> }
   | { method: 'runtime.player_resources'; params: ProtectedParams<'runtime.player_resources'> }
   | { method: 'runtime.player_edit'; params: ProtectedParams<'runtime.player_edit'> }
   | { method: 'runtime.player_status'; params: ProtectedParams<'runtime.player_status'> }
@@ -40,10 +44,11 @@ export type PublicOperation =
   | { method: 'runtime.menu_selection'; params: ProtectedParams<'runtime.menu_selection'> }
   | { method: 'runtime.reset_live_add_lock'; params: ProtectedParams<'runtime.reset_live_add_lock'> }
   | { method: 'runtime.character_edit'; params: ProtectedParams<'runtime.character_edit'> }
-  | { method: 'runtime.equipment_rules'; params: ProtectedParams<'runtime.equipment_rules'> }
-  | { method: 'runtime.effect_values'; params: ProtectedParams<'runtime.effect_values'> }
-  | { method: 'runtime.equipment_seeds'; params: ProtectedParams<'runtime.equipment_seeds'> }
-  | { method: 'runtime.scroll_completion_predict'; params: ProtectedParams<'runtime.scroll_completion_predict'> }
+  | { method: 'runtime.equipment_rules' | 'save.equipment_rules'; params: ProtectedParams<'runtime.equipment_rules'> & {mode_mask?: 1 | 2 | 4} }
+  | { method: 'runtime.effect_values' | 'save.effect_values'; params: ProtectedParams<'runtime.effect_values'> }
+  | { method: 'runtime.equipment_seeds' | 'save.equipment_seeds'; params: ProtectedParams<'runtime.equipment_seeds'> & {mode_mask?: 1 | 2 | 4} }
+  | { method: 'runtime.equipment_grace_seeds' | 'save.equipment_grace_seeds'; params: ProtectedParams<'runtime.equipment_grace_seeds'> & {mode_mask?: 1 | 2 | 4} }
+  | { method: 'runtime.scroll_completion_predict' | 'save.scroll_completion_predict'; params: ProtectedParams<'runtime.scroll_completion_predict'> & {preservation_threshold?: number} }
   | { method: 'runtime.equipment_add_prepare'; params: ProtectedParams<'runtime.equipment_add_prepare'> }
   | { method: 'runtime.equipment_add_execute'; params: ProtectedParams<'runtime.equipment_add_execute'> }
   | { method: 'runtime.equipment_add_status'; params: ProtectedParams<'runtime.equipment_add_status'> }
