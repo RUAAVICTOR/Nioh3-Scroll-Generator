@@ -20,6 +20,11 @@ PC `v3.00.02` retains the PC `v3.00.01` offline generation rules, compact revisi
 - [Player guide to all nine Paths](scroll-paths-player.md)
 - [Effect IDs, modifier pools and guard calculation](scroll-paths.md)
 
+## Elemental Weapon Imbue (属性赋予：召X符 / 幻缠之法 / 武器词条)
+
+- [Player guide: scaling, equivalence, and override rules (玩家指南)](elemental-imbue-player.md)
+- [Developer reference: formulas, RVA anchors, and native tables](elemental-imbue.md)
+
 ## Shared PC 3.0.x mechanics & combat manuals
 
 - [Scroll and equipment generation rules](../pc-v3.00.01/scroll-and-equipment-generation.md)
