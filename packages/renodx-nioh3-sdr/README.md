@@ -36,6 +36,17 @@ packages/renodx-nioh3-sdr/
 3. 在具备 Visual Studio 2022 Build Tools（MSVC x64）、Windows SDK（FXC/DXC）与 Python 3 的环境下运行 `build.cmd`；
 4. 编译产物位于 `build/renodx-nioh3-sdr.addon64`。
 
+## 与 OptiScaler 兼容性与共存方法
+
+本插件已移除强制 HDR10 与 SwapChain 升级，**可与 OptiScaler 正常兼容共存**，只需避免两者同时占用 `dxgi.dll`：
+
+- **推荐方案（最稳）**：OptiScaler 安装/改名时选择 **`winmm.dll`** 或 **`version.dll`**；ReShade 与本插件继续保持 **`dxgi.dll`** + `renodx-nioh3-sdr.addon64` + `ReShade.ini`。
+- **备选方案**：若 OptiScaler 已占用 `dxgi.dll` 且不便改动，可将本插件的 `dxgi.dll` 改名为 **`d3d12.dll`**。
+- **注意事项**：
+  - 两者热键默认不冲突（OptiScaler 为 `Insert`，本插件为 `Home`）。
+  - 请勿两边同时开启 RCAS 锐化（只保留一边，另一边设为 `0`），避免边缘过锐闪烁。
+  - 若开启 OptiFG 帧生成遇到启动闪退，先关闭帧生成进一次游戏后再重新开启。
+
 ## 开源许可与合规说明
 
 - 本模块基于 **MIT 协议**的 `clshortfuse/renodx` 开发；所有内置色调映射曲线均来自 `renodx` 自带 MIT 库或公开发表的学术论文/公有领域标准公式。

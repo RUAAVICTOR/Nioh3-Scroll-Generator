@@ -29,3 +29,6 @@
 
 【防翻车排查（如遇启动闪退或异常过亮）】
 1. 暂移出游戏目录的 dxgi.dll -> 2. 进游戏关闭 DLSS 与帧生成并退出 -> 3. 放回 dxgi.dll 进游戏一次 -> 4. 再重开 DLSS 与帧生成。
+
+【与 OptiScaler 共存】
+可兼容。推荐让 OptiScaler 使用 winmm.dll 或 version.dll，本插件保持 dxgi.dll（或将本插件的 dxgi.dll 改为 d3d12.dll）；两边不要同时开 RCAS 锐化。
